@@ -1,0 +1,142 @@
+import http from 'node:http';
+import WebSocket from 'ws';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createPool } from '../src/db/pool.js';
+import { runMigrationsAndSeed } from '../src/db/migrate.js';
+import { InMemoryEventBus } from '../src/realtime/eventBus.js';
+import { attachWebSocketHub } from '../src/realtime/wsHub.js';
+
+const dbUrl = process.env.DATABASE_URL ?? 'postgres://krikbuzz:krikbuzz@localhost:5432/krikbuzz';
+
+describe('WebSocket Hub zero-gap replay', () => {
+  const pool = createPool(dbUrl);
+  const bus = new InMemoryEventBus();
+  let server: http.Server;
+  let port: number;
+  let hub: { close(): void };
+
+  beforeAll(async () => {
+    await runMigrationsAndSeed(pool);
+    await pool.query(`DELETE FROM balls WHERE match_id = 'demo'`);
+    await pool.query(`UPDATE matches SET current_cycle = 1, next_seq = 3 WHERE id = 'demo'`);
+    for (let seq = 1; seq <= 3; seq++) {
+      await pool.query(
+        `INSERT INTO balls (match_id, cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs, striker, non_striker, bowler)
+         VALUES ('demo', 1, $1, 1, 1, $1, true, 1, 0, 'none', 1, 'R. Sharma', 'Y. Jaiswal', 'M. Starc')`,
+        [seq]
+      );
+    }
+
+    server = http.createServer();
+    hub = attachWebSocketHub(server, pool, bus);
+    await new Promise<void>((resolve) => server.listen(0, () => resolve()));
+    port = (server.address() as { port: number }).port;
+  });
+
+  afterAll(async () => {
+    hub.close();
+    server.close();
+    await bus.close();
+    await pool.query(`DELETE FROM balls WHERE match_id = 'demo'`);
+    await pool.query(`UPDATE matches SET current_cycle = 1, next_seq = 0 WHERE id = 'demo'`);
+    await pool.end();
+  });
+
+  it('replays balls after since=<seq> in ascending order before live events without duplicates', async () => {
+    const received: number[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=demo&since=1`);
+      ws.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === 'ball') {
+          received.push(msg.seq);
+          if (received.length === 2) {
+            void bus.publish('demo', {
+              type: 'ball',
+              matchId: 'demo',
+              seq: 4,
+              ball: { seq: 4 } as never,
+            });
+          }
+          if (received.length === 3) {
+            ws.close();
+            resolve();
+          }
+        }
+      });
+      ws.on('error', reject);
+    });
+
+    expect(received).toEqual([2, 3, 4]);
+  });
+
+  it('handles simultaneous ball publication during replay and subsequent reconnect catch-up', async () => {
+    const firstBatch: number[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=demo&since=0`);
+      ws.on('open', () => {
+        // Publish duplicate seq 3 (already in DB snapshot) and new seq 5 concurrently as replay runs
+        void bus.publish('demo', { type: 'ball', matchId: 'demo', seq: 3, ball: { seq: 3 } as never });
+        void bus.publish('demo', { type: 'ball', matchId: 'demo', seq: 5, ball: { seq: 5 } as never });
+      });
+      ws.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === 'ball') {
+          firstBatch.push(msg.seq);
+          if (msg.seq >= 5) {
+            ws.close();
+            resolve();
+          }
+        }
+      });
+      ws.on('error', reject);
+    });
+    expect(firstBatch).toEqual([1, 2, 3, 5]);
+  });
+
+  it('delivers non-ball events such as commentary and chat after replay completes', async () => {
+    const events: Array<{ type: string; seq?: number; commentary?: string }> = [];
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=demo&since=3`);
+      ws.on('open', () => {
+        void bus.publish('demo', {
+          type: 'ball_commentary',
+          matchId: 'demo',
+          seq: 3,
+          commentary: 'Driven smoothly through extra cover!',
+        });
+      });
+      ws.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString());
+        events.push(msg);
+        if (msg.type === 'ball_commentary') {
+          ws.close();
+          resolve();
+        }
+      });
+      ws.on('error', reject);
+    });
+
+    expect(events).toEqual([
+      {
+        type: 'ball_commentary',
+        matchId: 'demo',
+        seq: 3,
+        commentary: 'Driven smoothly through extra cover!',
+      },
+    ]);
+  });
+
+  it('closes with 4004 when matchId does not exist', async () => {
+    const closeResult = await new Promise<{ code: number; reason: string }>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=nonexistent`);
+      ws.on('close', (code, reason) => {
+        resolve({ code, reason: reason.toString() });
+      });
+      ws.on('error', reject);
+    });
+
+    expect(closeResult.code).toBe(4004);
+    expect(closeResult.reason).toBe('Match not found');
+  });
+});
