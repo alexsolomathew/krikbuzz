@@ -1,0 +1,12 @@
+{
+  "name": "krikbuzz-live",
+  "private": true,
+  "workspaces": ["apps/server", "apps/web"],
+  "scripts": {
+    "dev:server": "npm --workspace=apps/server run dev",
+    "dev:sim": "npm --workspace=apps/server run dev:sim",
+    "dev:web": "npm --workspace=apps/web run dev",
+    "test": "npm --workspace=apps/server run test",
+    "build": "npm --workspace=apps/server run build && npm --workspace=apps/web run build"
+  }
+}
