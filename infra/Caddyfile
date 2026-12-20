@@ -1,0 +1,26 @@
+{$SITE_ADDRESS::80} {
+  header {
+    X-Content-Type-Options "nosniff"
+    X-Frame-Options "DENY"
+    Referrer-Policy "strict-origin-when-cross-origin"
+    Content-Security-Policy "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data:; style-src 'self' 'unsafe-inline';"
+  }
+
+  handle /api/* {
+    reverse_proxy api-1:4000 api-2:4000 {
+      lb_policy round_robin
+    }
+  }
+
+  handle /ws* {
+    reverse_proxy api-1:4000 api-2:4000 {
+      lb_policy round_robin
+    }
+  }
+
+  handle {
+    root * /srv/web
+    try_files {path} /index.html
+    file_server
+  }
+}
