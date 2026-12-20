@@ -1016,7 +1016,7 @@ Run: `npm --workspace=apps/server run test -- test/auth.test.ts`
 Expected: PASS
 
 ```bash
-git add apps/server/src/services/authService.ts apps/server/src/middleware/auth.ts apps/server/src/routes/auth.ts apps/server/test/auth.test.ts
+git add apps/server/src/services/authService.ts apps/server/src/middleware/asyncHandler.ts apps/server/src/middleware/auth.ts apps/server/src/routes/auth.ts apps/server/test/auth.test.ts
 git commit -m "feat(auth): implement signup, login, JWT Bearer middleware, and role guards"
 ```
 
@@ -6023,7 +6023,7 @@ volumes:
 - [ ] **Step 2: Commit Docker & Caddy setup**
 
 ```bash
-git add apps/server/Dockerfile infra/Caddyfile docker-compose.yml
+git add apps/server/Dockerfile infra/Caddy.Dockerfile infra/Caddyfile docker-compose.yml
 git commit -m "deploy: add production Dockerfile, Caddyfile, and 2-instance Compose stack"
 ```
 
