@@ -22,6 +22,7 @@ export function ChatTab({
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     if (!user) {
       onRequireAuth();
       return;

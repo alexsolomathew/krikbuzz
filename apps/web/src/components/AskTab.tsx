@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Mic, MicOff, Sparkles } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 
@@ -14,19 +14,30 @@ interface SpeechRecognitionLike {
 
 export function AskTab({ matchId }: { matchId: string }) {
   const [question, setQuestion] = useState('');
-  const [qaList, setQaList] = useState<Array<{ q: string; a: string }>>([]);
+  const [qaList, setQaList] = useState<Array<{ id: number; q: string; a: string }>>([]);
   const [listening, setListening] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const recRef = useRef<SpeechRecognitionLike | null>(null);
+  const nextQaIdRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      recRef.current?.stop?.();
+      recRef.current = null;
+    };
+  }, []);
 
   const ask = async (qText: string) => {
+    if (busy) return;
     const trimmed = qText.trim();
     if (!trimmed) return;
     setBusy(true);
     setError('');
     try {
       const res = await api.askMatch(matchId, trimmed);
-      setQaList((prev) => [{ q: trimmed, a: res.answer }, ...prev]);
+      const id = ++nextQaIdRef.current;
+      setQaList((prev) => [{ id, q: trimmed, a: res.answer }, ...prev]);
       setQuestion('');
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not ask match');
@@ -36,6 +47,13 @@ export function AskTab({ matchId }: { matchId: string }) {
   };
 
   const toggleVoice = () => {
+    if (listening) {
+      recRef.current?.stop();
+      recRef.current = null;
+      setListening(false);
+      return;
+    }
+
     const w = window as unknown as {
       SpeechRecognition?: new () => SpeechRecognitionLike;
       webkitSpeechRecognition?: new () => SpeechRecognitionLike;
@@ -48,15 +66,29 @@ export function AskTab({ matchId }: { matchId: string }) {
     const rec = new SpeechRec();
     rec.lang = 'en-IN';
     rec.interimResults = false;
+    recRef.current = rec;
+    setError('');
     setListening(true);
     rec.onresult = (e) => {
       const transcript = e.results[0]?.[0]?.transcript ?? '';
       setQuestion(transcript);
       void ask(transcript);
     };
-    rec.onerror = () => setListening(false);
-    rec.onend = () => setListening(false);
-    rec.start();
+    rec.onerror = () => {
+      recRef.current = null;
+      setListening(false);
+    };
+    rec.onend = () => {
+      recRef.current = null;
+      setListening(false);
+    };
+    try {
+      rec.start();
+    } catch {
+      recRef.current = null;
+      setListening(false);
+      setError('Could not start voice input.');
+    }
   };
 
   return (
@@ -103,8 +135,8 @@ export function AskTab({ matchId }: { matchId: string }) {
       {error && <p className="text-xs text-rose-400" role="alert">{error}</p>}
 
       <div className="space-y-2 max-h-72 overflow-y-auto">
-        {qaList.map((item, idx) => (
-          <div key={idx} className="rounded-xl bg-slate-950/80 p-3 text-xs space-y-1">
+        {qaList.map((item) => (
+          <div key={item.id} className="rounded-xl bg-slate-950/80 p-3 text-xs space-y-1">
             <div className="font-semibold text-emerald-300">Q: {item.q}</div>
             <div className="text-slate-200">A: {item.a}</div>
           </div>
