@@ -979,6 +979,24 @@ export function createAuthRouter(pool: Pool, jwtSecret: string): Router {
     })
   );
 
+  router.post(
+    '/demo-fan',
+    asyncHandler(async (_req, res) => {
+      const result = await pool.query(
+        `SELECT id, email, name, role FROM users WHERE email = 'fan@krikbuzz.local' LIMIT 1`
+      );
+      const row = result.rows[0];
+      if (!row) {
+        res.status(404).json({ error: 'Demo fan account unavailable' });
+        return;
+      }
+      const user: AuthUser = { id: row.id, email: row.email, name: row.name, role: row.role };
+      const token = signToken(user, jwtSecret);
+      setAuthCookie(res, token);
+      res.json({ token, user });
+    })
+  );
+
   router.post('/logout', (_req, res) => {
     res.clearCookie('kb_token', { path: '/' });
     res.json({ ok: true });
@@ -1201,6 +1219,7 @@ export interface BattingEntry {
   balls: number;
   fours: number;
   sixes: number;
+  strikeRate: number;
   out: boolean;
   dismissal: string | null;
 }
@@ -1211,6 +1230,7 @@ export interface BowlingEntry {
   overs: string;
   runs: number;
   wickets: number;
+  economy: number;
 }
 
 export interface InningsSummary {
@@ -1302,27 +1322,29 @@ function summarizeInnings(balls: BallRow[], inningsNum: 1 | 2): InningsSummary {
     if (b.is_legal) legalBalls += 1;
 
     if (!batMap.has(b.striker)) {
-      batMap.set(b.striker, { name: b.striker, runs: 0, balls: 0, fours: 0, sixes: 0, out: false, dismissal: null });
+      batMap.set(b.striker, { name: b.striker, runs: 0, balls: 0, fours: 0, sixes: 0, strikeRate: 0, out: false, dismissal: null });
     }
     const bat = batMap.get(b.striker)!;
     if (b.extra_type !== 'wide') bat.balls += 1;
     bat.runs += b.runs_bat;
     if (b.runs_bat === 4) bat.fours += 1;
     if (b.runs_bat === 6) bat.sixes += 1;
+    bat.strikeRate = bat.balls > 0 ? Number(((bat.runs * 100) / bat.balls).toFixed(2)) : 0;
 
     if (!bowlMap.has(b.bowler)) {
-      bowlMap.set(b.bowler, { name: b.bowler, legalBalls: 0, overs: '0.0', runs: 0, wickets: 0 });
+      bowlMap.set(b.bowler, { name: b.bowler, legalBalls: 0, overs: '0.0', runs: 0, wickets: 0, economy: 0 });
     }
     const bowl = bowlMap.get(b.bowler)!;
     if (b.is_legal) bowl.legalBalls += 1;
     if (b.extra_type !== 'bye' && b.extra_type !== 'legbye') bowl.runs += b.total_runs;
     bowl.overs = formatOvers(bowl.legalBalls);
+    bowl.economy = bowl.legalBalls > 0 ? Number(((bowl.runs * 6) / bowl.legalBalls).toFixed(2)) : 0;
 
     if (b.is_wicket) {
       wickets += 1;
       const outName = b.dismissed_player ?? b.striker;
       if (!batMap.has(outName)) {
-        batMap.set(outName, { name: outName, runs: 0, balls: 0, fours: 0, sixes: 0, out: false, dismissal: null });
+        batMap.set(outName, { name: outName, runs: 0, balls: 0, fours: 0, sixes: 0, strikeRate: 0, out: false, dismissal: null });
       }
       const outBat = batMap.get(outName)!;
       outBat.out = true;
@@ -1331,7 +1353,7 @@ function summarizeInnings(balls: BallRow[], inningsNum: 1 | 2): InningsSummary {
       fow.push({ wicket: wickets, score: runs, over: formatOvers(legalBalls), batter: outName });
     } else if (b.wicket_kind === 'retired hurt' && b.dismissed_player) {
       if (!batMap.has(b.dismissed_player)) {
-        batMap.set(b.dismissed_player, { name: b.dismissed_player, runs: 0, balls: 0, fours: 0, sixes: 0, out: false, dismissal: null });
+        batMap.set(b.dismissed_player, { name: b.dismissed_player, runs: 0, balls: 0, fours: 0, sixes: 0, strikeRate: 0, out: false, dismissal: null });
       }
       batMap.get(b.dismissed_player)!.dismissal = 'retired hurt';
     }
@@ -2058,7 +2080,8 @@ export async function emitBall(
         `UPDATE matches SET next_seq = $2, current_cycle = current_cycle + 1, current_innings = 1, target_runs = NULL WHERE id = $1`,
         [matchId, seq]
       );
-      await client.query(`DELETE FROM balls WHERE match_id = $1 AND cycle < $2`, [matchId, cycle - 1]);
+      // Retain last 100 cycles (~4+ hours at 2.5s/ball) so long-disconnected clients can still replay cleanly
+      await client.query(`DELETE FROM balls WHERE match_id = $1 AND cycle < $2`, [matchId, cycle - 100]);
     } else if (plan.completesInnings) {
       await client.query(
         `UPDATE matches SET next_seq = $2, current_innings = 2, target_runs = $3 WHERE id = $1`,
@@ -2509,23 +2532,31 @@ export async function placePrediction(
   }
 }
 
-export async function getLeaderboard(pool: Pool, matchId: string, cycleOverride?: number): Promise<LeaderboardRow[]> {
-  let cycle = cycleOverride;
-  if (cycle === undefined) {
-    const matchRes = await pool.query(`SELECT current_cycle FROM matches WHERE id = $1`, [matchId]);
-    cycle = matchRes.rows[0]?.current_cycle ?? 1;
-  }
-  const res = await pool.query<{ user_id: string; name: string; points: string; exact_hits: string }>(
-    `SELECT p.user_id, u.name,
-            COALESCE(SUM(p.points_awarded), 0) AS points,
-            COUNT(*) FILTER (WHERE p.points_awarded = 10) AS exact_hits
-     FROM predictions p
-     JOIN users u ON u.id = p.user_id
-     WHERE p.match_id = $1 AND p.cycle = $2 AND p.points_awarded IS NOT NULL
-     GROUP BY p.user_id, u.name
-     ORDER BY points DESC, exact_hits DESC, u.name ASC`,
-    [matchId, cycle]
-  );
+export async function getLeaderboard(pool: Pool, matchId: string, cycleFilter?: number): Promise<LeaderboardRow[]> {
+  const res =
+    cycleFilter !== undefined
+      ? await pool.query<{ user_id: string; name: string; points: string; exact_hits: string }>(
+          `SELECT p.user_id, u.name,
+                  COALESCE(SUM(p.points_awarded), 0) AS points,
+                  COUNT(*) FILTER (WHERE p.points_awarded = 10) AS exact_hits
+           FROM predictions p
+           JOIN users u ON u.id = p.user_id
+           WHERE p.match_id = $1 AND p.cycle = $2 AND p.points_awarded IS NOT NULL
+           GROUP BY p.user_id, u.name
+           ORDER BY points DESC, exact_hits DESC, u.name ASC`,
+          [matchId, cycleFilter]
+        )
+      : await pool.query<{ user_id: string; name: string; points: string; exact_hits: string }>(
+          `SELECT p.user_id, u.name,
+                  COALESCE(SUM(p.points_awarded), 0) AS points,
+                  COUNT(*) FILTER (WHERE p.points_awarded = 10) AS exact_hits
+           FROM predictions p
+           JOIN users u ON u.id = p.user_id
+           WHERE p.match_id = $1 AND p.points_awarded IS NOT NULL
+           GROUP BY p.user_id, u.name
+           ORDER BY points DESC, exact_hits DESC, u.name ASC`,
+          [matchId]
+        );
   return res.rows.map((r) => ({
     userId: r.user_id,
     name: r.name,
@@ -2578,7 +2609,7 @@ export async function scoreCompletedOver(
   }
 
   if (updatedCount > 0) {
-    const leaderboard = await getLeaderboard(pool, matchId, cycle);
+    const leaderboard = await getLeaderboard(pool, matchId);
     await bus.publish(matchId, { type: 'leaderboard_update', matchId, leaderboard });
   }
 }
@@ -2634,7 +2665,12 @@ export function createPredictionsRouter(pool: Pool, jwtSecret: string): Router {
   router.get(
     '/:id/leaderboard',
     asyncHandler(async (req, res) => {
-      const leaderboard = await getLeaderboard(pool, req.params.id);
+      const cycleParam = req.query.cycle ? Number(req.query.cycle) : undefined;
+      const leaderboard = await getLeaderboard(
+        pool,
+        req.params.id,
+        cycleParam !== undefined && Number.isFinite(cycleParam) ? cycleParam : undefined
+      );
       res.json({ leaderboard });
     })
   );
@@ -2820,49 +2856,58 @@ const BLOCKLIST_PATTERNS = [
 
 export type ModerationFailMode = 'local-fallback' | 'strict';
 
-export async function moderateChatText(
-  text: string,
-  ai?: AIClient,
-  failMode: ModerationFailMode = 'local-fallback'
-): Promise<{ allowed: boolean; reason?: string; unavailable?: boolean }> {
+export function moderateLocalChatText(text: string): { allowed: boolean; reason?: string } {
   const trimmed = text.trim();
   if (!trimmed) return { allowed: false, reason: 'Empty message' };
   if (/(.)\1{11,}/.test(trimmed)) {
     return { allowed: false, reason: 'Repeated character spam blocked' };
   }
-
   for (const pattern of BLOCKLIST_PATTERNS) {
     if (pattern.test(trimmed)) {
       return { allowed: false, reason: 'Message violates community guidelines' };
     }
   }
+  return { allowed: true };
+}
 
-  if (ai) {
-    const raw = await ai.generateText(
-      'You are a strict live-sports chat moderator. Reply ONLY in JSON: {"allowed": boolean, "reason": string}. Block hate speech, slurs, threats, profanity, harassment, or spam.',
-      `Message: ${JSON.stringify(trimmed)}`,
-      { json: true, maxTokens: 80, timeoutMs: 3000 }
-    );
-    if (!raw) {
-      if (failMode === 'strict') {
-        return { allowed: false, reason: 'Moderation service temporarily unavailable', unavailable: true };
-      }
-      // Explicit local-fallback policy: deterministic blocklist remains enforced when LLM times out
-      return { allowed: true };
+export async function moderateWithLLM(
+  text: string,
+  ai?: AIClient,
+  failMode: ModerationFailMode = 'local-fallback'
+): Promise<{ allowed: boolean; reason?: string; unavailable?: boolean }> {
+  if (!ai) return { allowed: true };
+  const raw = await ai.generateText(
+    'You are a strict live-sports chat moderator. Reply ONLY in JSON: {"allowed": boolean, "reason": string}. Block hate speech, slurs, threats, profanity, harassment, or spam.',
+    `Message: ${JSON.stringify(text.trim())}`,
+    { json: true, maxTokens: 80, timeoutMs: 3000 }
+  );
+  if (!raw) {
+    if (failMode === 'strict') {
+      return { allowed: false, reason: 'Moderation service temporarily unavailable', unavailable: true };
     }
-    try {
-      const parsed = JSON.parse(raw) as { allowed?: boolean; reason?: string };
-      if (parsed.allowed === false) {
-        return { allowed: false, reason: parsed.reason ?? 'Blocked by AI moderation' };
-      }
-    } catch {
-      if (failMode === 'strict') {
-        return { allowed: false, reason: 'Moderation validation error', unavailable: true };
-      }
+    return { allowed: true };
+  }
+  try {
+    const parsed = JSON.parse(raw) as { allowed?: boolean; reason?: string };
+    if (parsed.allowed === false) {
+      return { allowed: false, reason: parsed.reason ?? 'Blocked by AI moderation' };
+    }
+  } catch {
+    if (failMode === 'strict') {
+      return { allowed: false, reason: 'Moderation validation error', unavailable: true };
     }
   }
-
   return { allowed: true };
+}
+
+export async function moderateChatText(
+  text: string,
+  ai?: AIClient,
+  failMode: ModerationFailMode = 'local-fallback'
+): Promise<{ allowed: boolean; reason?: string; unavailable?: boolean }> {
+  const local = moderateLocalChatText(text);
+  if (!local.allowed) return local;
+  return moderateWithLLM(text, ai, failMode);
 }
 ```
 
@@ -3080,7 +3125,11 @@ import { requireAuth } from '../middleware/auth.js';
 import type { EventBus } from '../realtime/eventBus.js';
 import type { AIClient } from '../services/aiClient.js';
 import { listChatMessages, postChatMessage } from '../services/chatService.js';
-import { moderateChatText, type ModerationFailMode } from '../services/moderationService.js';
+import {
+  moderateLocalChatText,
+  moderateWithLLM,
+  type ModerationFailMode,
+} from '../services/moderationService.js';
 import type { RateLimiter } from '../services/rateLimitService.js';
 
 const chatSchema = z.object({
@@ -3121,15 +3170,24 @@ export function createChatRouter(
         return;
       }
 
-      const mod = await moderateChatText(parsed.data.text, ai, moderationFailMode);
-      if (!mod.allowed) {
-        res.status(mod.unavailable ? 503 : 422).json({ error: mod.reason ?? 'Message blocked by moderation' });
+      // 1. Free deterministic abuse check first (doesn't consume rate-limit slot)
+      const localMod = moderateLocalChatText(parsed.data.text);
+      if (!localMod.allowed) {
+        res.status(422).json({ error: localMod.reason ?? 'Message blocked by moderation' });
         return;
       }
 
+      // 2. Enforce 5/10s rate limit BEFORE spending LLM moderation quota
       const allowed = await rateLimiter.allow(`ratelimit:chat:${req.params.id}:${req.user!.id}`, 5, 10_000);
       if (!allowed) {
         res.status(429).json({ error: 'Rate limit exceeded: max 5 messages per 10 seconds' });
+        return;
+      }
+
+      // 3. LLM moderation only for rate-limit-approved messages
+      const llmMod = await moderateWithLLM(parsed.data.text, ai, moderationFailMode);
+      if (!llmMod.allowed) {
+        res.status(llmMod.unavailable ? 503 : 422).json({ error: llmMod.reason ?? 'Message blocked by moderation' });
         return;
       }
 
@@ -4182,6 +4240,7 @@ export interface BattingEntry {
   balls: number;
   fours: number;
   sixes: number;
+  strikeRate: number;
   out: boolean;
   dismissal: string | null;
 }
@@ -4192,6 +4251,7 @@ export interface BowlingEntry {
   overs: string;
   runs: number;
   wickets: number;
+  economy: number;
 }
 
 export interface InningsSummary {
@@ -4303,6 +4363,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     }),
+  demoFanLogin: () => requestJson<{ token: string; user: User }>('/api/auth/demo-fan', { method: 'POST' }),
   logout: () => requestJson<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
   me: () => requestJson<{ user: User }>('/api/auth/me'),
   getMatches: () => requestJson<{ matches: MatchDTO[] }>('/api/matches'),
@@ -4482,9 +4543,14 @@ export function useMatchSocket(matchId: string) {
       ws = new WebSocket(wsUrl);
 
       ws.onopen = () => {
+        const wasReconnect = attempt > 0;
         attempt = 0;
         setConnectionState('live');
         setOfflineMeta(null);
+        // Immediately sync scorecard on reconnect without waiting for the next ball
+        if (wasReconnect) {
+          void refreshSnapshots();
+        }
       };
 
       ws.onmessage = (ev) => {
@@ -4774,14 +4840,22 @@ export function AuthModal({
           </button>
           <button
             type="button"
+            disabled={busy}
             onClick={() => {
-              setMode('login');
-              setEmail('fan@krikbuzz.local');
-              setPassword('FanPass123!');
+              setError('');
+              setBusy(true);
+              void api
+                .demoFanLogin()
+                .then((res) => {
+                  onAuth(res.token, res.user);
+                  onClose();
+                })
+                .catch((err) => setError(err instanceof ApiError ? err.message : 'Demo login failed'))
+                .finally(() => setBusy(false));
             }}
-            className="text-emerald-400 hover:underline"
+            className="text-emerald-400 hover:underline disabled:opacity-50"
           >
-            Fill Demo Fan
+            Demo Fan Login
           </button>
         </div>
       </div>
@@ -4909,6 +4983,7 @@ export function ScorecardTab({ match }: { match: MatchDTO | null }) {
                       <th className="py-1.5 text-right">B</th>
                       <th className="py-1.5 text-right">4s</th>
                       <th className="py-1.5 text-right">6s</th>
+                      <th className="py-1.5 text-right">SR</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60 tabular-nums">
@@ -4922,6 +4997,7 @@ export function ScorecardTab({ match }: { match: MatchDTO | null }) {
                         <td className="py-1.5 text-right text-slate-300">{b.balls}</td>
                         <td className="py-1.5 text-right text-slate-400">{b.fours}</td>
                         <td className="py-1.5 text-right text-slate-400">{b.sixes}</td>
+                        <td className="py-1.5 text-right text-slate-400">{b.strikeRate.toFixed(1)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -4936,6 +5012,7 @@ export function ScorecardTab({ match }: { match: MatchDTO | null }) {
                       <th className="py-1.5 text-right">O</th>
                       <th className="py-1.5 text-right">R</th>
                       <th className="py-1.5 text-right">W</th>
+                      <th className="py-1.5 text-right">Econ</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60 tabular-nums">
@@ -4945,6 +5022,7 @@ export function ScorecardTab({ match }: { match: MatchDTO | null }) {
                         <td className="py-1.5 text-right text-slate-300">{bw.overs}</td>
                         <td className="py-1.5 text-right text-slate-300">{bw.runs}</td>
                         <td className="py-1.5 text-right font-bold text-emerald-400">{bw.wickets}</td>
+                        <td className="py-1.5 text-right text-slate-400">{bw.economy.toFixed(2)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -5655,43 +5733,14 @@ export const options = {
   },
 };
 
-export function setup() {
-  const loginRes = http.post(
-    `${BASE_HTTP}/api/auth/login`,
-    JSON.stringify({
-      email: 'admin@krikbuzz.local',
-      password: __ENV.SEED_ADMIN_PASSWORD || 'AdminPass123!',
-    }),
-    { headers: { 'Content-Type': 'application/json' } }
-  );
-  return { adminToken: loginRes.json('token') };
-}
-
-export default function (data) {
+export default function () {
   const health = http.get(`${BASE_HTTP}/api/health`);
   check(health, { 'health 200': (r) => r.status === 200 });
 
   let lastSeq = 0;
-  let pendingTrigger = null; // { seq, sentAt } measured on exact same k6 runner clock
+  const connectedAt = Date.now();
 
   const res = ws.connect(`${BASE_WS}/ws?matchId=demo&since=0`, {}, function (socket) {
-    socket.on('open', () => {
-      if (__VU === 1 && data.adminToken) {
-        // Measure true end-to-end emit->WS delivery latency without cross-host clock skew
-        socket.setInterval(() => {
-          const sentAt = Date.now();
-          const simRes = http.post(
-            `${BASE_HTTP}/api/matches/demo/simulate`,
-            JSON.stringify({ runs: 1 }),
-            { headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${data.adminToken}` } }
-          );
-          if (simRes.status === 201) {
-            pendingTrigger = { seq: simRes.json('ball.seq'), sentAt };
-          }
-        }, 2500);
-      }
-    });
-
     socket.on('message', (raw) => {
       const msg = JSON.parse(raw);
       if (msg.type === 'ball') {
@@ -5699,9 +5748,14 @@ export default function (data) {
           seqGaps.add(1);
         }
         lastSeq = msg.seq;
-        if (pendingTrigger && msg.seq === pendingTrigger.seq) {
-          fanoutTrend.add(Date.now() - pendingTrigger.sentAt);
-          pendingTrigger = null;
+
+        // Measure live fan-out latency across all 50 VUs (skip pre-connect replayed balls)
+        if (msg.created_at) {
+          const createdMs = Date.parse(msg.created_at);
+          if (createdMs >= connectedAt - 500) {
+            const latency = Date.now() - createdMs;
+            if (latency >= 0 && latency < 60000) fanoutTrend.add(latency);
+          }
         }
       }
     });
@@ -5773,10 +5827,11 @@ git commit -m "test(k6): add 50-client WS SLA check and 1000-VU ramp stress test
 
 **Files:**
 - Create: `apps/server/Dockerfile`
+- Create: `infra/Caddy.Dockerfile`
 - Create: `infra/Caddyfile`
 - Modify: `docker-compose.yml`
 
-- [ ] **Step 1: Create `apps/server/Dockerfile`, `infra/Caddyfile`, and update `docker-compose.yml`**
+- [ ] **Step 1: Create `apps/server/Dockerfile`, `infra/Caddy.Dockerfile`, `infra/Caddyfile`, and update `docker-compose.yml`**
 
 Create `apps/server/Dockerfile`:
 ```dockerfile
@@ -5801,9 +5856,32 @@ COPY --from=builder /app/apps/server/src/db/migrations apps/server/dist/db/migra
 CMD ["node", "apps/server/dist/server.js"]
 ```
 
+Create `infra/Caddy.Dockerfile` (self-contained 2-stage build so `docker compose up --build` needs no prior host build):
+```dockerfile
+FROM node:22-alpine AS web-builder
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY apps/server/package.json apps/server/package.json
+COPY apps/web/package.json apps/web/package.json
+RUN npm ci --workspace=apps/web
+COPY apps/web apps/web
+RUN npm --workspace=apps/web run build
+
+FROM caddy:2-alpine
+COPY infra/Caddyfile /etc/caddy/Caddyfile
+COPY --from=web-builder /app/apps/web/dist /srv/web
+```
+
 Create `infra/Caddyfile`:
 ```caddyfile
 {$SITE_ADDRESS::80} {
+  header {
+    X-Content-Type-Options "nosniff"
+    X-Frame-Options "DENY"
+    Referrer-Policy "strict-origin-when-cross-origin"
+    Content-Security-Policy "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data:; style-src 'self' 'unsafe-inline';"
+  }
+
   handle /api/* {
     reverse_proxy api-1:4000 api-2:4000 {
       lb_policy round_robin
@@ -5921,15 +5999,15 @@ services:
       redis: { condition: service_healthy }
 
   caddy:
-    image: caddy:2-alpine
+    build:
+      context: .
+      dockerfile: infra/Caddy.Dockerfile
     ports:
       - "80:80"
       - "443:443"
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:-:80}
     volumes:
-      - ./infra/Caddyfile:/etc/caddy/Caddyfile:ro
-      - ./apps/web/dist:/srv/web:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
