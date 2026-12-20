@@ -1,0 +1,146 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createPool } from '../src/db/pool.js';
+import { runMigrationsAndSeed } from '../src/db/migrate.js';
+import { InMemoryEventBus } from '../src/realtime/eventBus.js';
+import {
+  enqueueBallCommentary,
+  enqueueInningsSummary,
+  generateFallbackCommentary,
+} from '../src/services/commentaryService.js';
+import type { AIClient } from '../src/services/aiClient.js';
+import type { BallRow } from '../src/domain/cricketEngine.js';
+
+const dbUrl = process.env.DATABASE_URL ?? 'postgres://krikbuzz:krikbuzz@localhost:5432/krikbuzz';
+const TEST_MATCH_ID = 'test-commentary';
+
+describe('Commentary & Innings Summary', () => {
+  const pool = createPool(dbUrl);
+  const bus = new InMemoryEventBus();
+
+  beforeAll(async () => {
+    await runMigrationsAndSeed(pool);
+    await pool.query(`DELETE FROM balls WHERE match_id = $1`, [TEST_MATCH_ID]);
+    await pool.query(
+      `INSERT INTO matches (id, title, team_a, team_b, overs_limit)
+       VALUES ($1, 'Commentary Test Match', 'India', 'Australia', 5)
+       ON CONFLICT (id) DO NOTHING`,
+      [TEST_MATCH_ID]
+    );
+    await pool.query(
+      `INSERT INTO balls (match_id, cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs, striker, non_striker, bowler)
+       VALUES ($1, 1, 1, 1, 1, 1, true, 4, 0, 'none', 4, 'R. Sharma', 'Y. Jaiswal', 'M. Starc'),
+              ($1, 1, 2, 1, 1, 2, true, 1, 0, 'none', 1, 'R. Sharma', 'Y. Jaiswal', 'M. Starc')`,
+      [TEST_MATCH_ID]
+    );
+  });
+
+  afterAll(async () => {
+    await pool.query(`DELETE FROM balls WHERE match_id = $1`, [TEST_MATCH_ID]);
+    await pool.query(`DELETE FROM matches WHERE id = $1`, [TEST_MATCH_ID]);
+    await bus.close();
+    await pool.end();
+  });
+
+  it('persists 1-line commentary and publishes ball_commentary event', async () => {
+    const events: unknown[] = [];
+    const unsub = bus.subscribe(TEST_MATCH_ID, (ev) => events.push(ev));
+
+    const ball: BallRow = {
+      seq: 1,
+      cycle: 1,
+      innings: 1,
+      over_num: 1,
+      ball_in_over: 1,
+      is_legal: true,
+      runs_bat: 4,
+      extras: 0,
+      extra_type: 'none',
+      total_runs: 4,
+      is_wicket: false,
+      wicket_kind: null,
+      dismissed_player: null,
+      striker: 'R. Sharma',
+      non_striker: 'Y. Jaiswal',
+      bowler: 'M. Starc',
+      commentary: null,
+    };
+
+    await enqueueBallCommentary(pool, bus, TEST_MATCH_ID, ball);
+    unsub();
+
+    const row = await pool.query(`SELECT commentary FROM balls WHERE match_id = $1 AND seq = 1`, [TEST_MATCH_ID]);
+    expect(row.rows[0].commentary).toContain('R. Sharma');
+    expect(events.some((e) => (e as { type: string }).type === 'ball_commentary')).toBe(true);
+  });
+
+  it('uses AIClient only on high-signal balls and falls back on low-signal balls', async () => {
+    const ai: AIClient = {
+      generateText: vi.fn().mockResolvedValue('0.1 Starc beaten! Sharma cracks a boundary through cover.'),
+    };
+
+    const fourBall: BallRow = {
+      seq: 1,
+      cycle: 1,
+      innings: 1,
+      over_num: 1,
+      ball_in_over: 1,
+      is_legal: true,
+      runs_bat: 4,
+      extras: 0,
+      extra_type: 'none',
+      total_runs: 4,
+      is_wicket: false,
+      wicket_kind: null,
+      dismissed_player: null,
+      striker: 'R. Sharma',
+      non_striker: 'Y. Jaiswal',
+      bowler: 'M. Starc',
+      commentary: null,
+    };
+
+    await enqueueBallCommentary(pool, bus, TEST_MATCH_ID, fourBall, ai);
+    expect(ai.generateText).toHaveBeenCalledTimes(1);
+
+    const singleBall: BallRow = {
+      ...fourBall,
+      seq: 2,
+      ball_in_over: 2,
+      runs_bat: 1,
+      total_runs: 1,
+    };
+
+    await enqueueBallCommentary(pool, bus, TEST_MATCH_ID, singleBall, ai);
+    expect(ai.generateText).toHaveBeenCalledTimes(1);
+
+    const row = await pool.query(`SELECT commentary FROM balls WHERE match_id = $1 AND seq = 2`, [TEST_MATCH_ID]);
+    expect(row.rows[0].commentary).toBe(generateFallbackCommentary(singleBall));
+  });
+
+  it('publishes 3 grounded highlights at innings end', async () => {
+    const events: unknown[] = [];
+    const unsub = bus.subscribe(TEST_MATCH_ID, (ev) => events.push(ev));
+    await enqueueInningsSummary(pool, bus, TEST_MATCH_ID, 1, 1);
+    unsub();
+
+    const summary = events.find((e) => (e as { type: string }).type === 'innings_summary') as
+      | { highlights: string[] }
+      | undefined;
+    expect(summary?.highlights).toHaveLength(3);
+  });
+
+  it('falls back to 3 grounded highlights when AI returns invalid JSON', async () => {
+    const ai: AIClient = {
+      generateText: vi.fn().mockResolvedValue('not-valid-json'),
+    };
+    const events: unknown[] = [];
+    const unsub = bus.subscribe(TEST_MATCH_ID, (ev) => events.push(ev));
+    await enqueueInningsSummary(pool, bus, TEST_MATCH_ID, 1, 1, ai);
+    unsub();
+
+    const summary = events.find((e) => (e as { type: string }).type === 'innings_summary') as
+      | { highlights: string[] }
+      | undefined;
+    expect(summary?.highlights).toHaveLength(3);
+    expect(summary?.highlights[0]).toContain('Innings 1 closed');
+  });
+});
