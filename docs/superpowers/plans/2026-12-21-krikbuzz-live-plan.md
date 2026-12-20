@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build and deploy Krikbuzz Live—a mobile-first, horizontally scalable real-time cricket match centre with zero-gap WebSocket replay, per-over predictions, AI-moderated chat, grounded AI commentary/Q&A, offline PWA scorecard, wicket Web Push, voice Ask, and k6 stress verification across 24 incremental commits.
+**Goal:** Build and deploy Krikbuzz Live—a mobile-first, horizontally scalable real-time cricket match centre with zero-gap WebSocket replay, per-over predictions, AI-moderated chat, grounded AI commentary/Q&A, offline PWA scorecard, wicket Web Push, voice Ask, and k6 stress verification across 24 incremental commits (SRS + Plan + 22 implementation tasks).
 
 **Architecture:** One TypeScript Node backend image (`apps/server`) runs as `api-1` and `api-2` (Express + `ws`) plus a dedicated `simulator` worker (`demo` match on 2.5s cadence), coordinated via PostgreSQL 16 (source of truth) and Redis 7 (Pub/Sub fan-out + sliding-window rate limits) behind Caddy. A React + Vite PWA (`apps/web`) connects via `/api/*` and `/ws?matchId=<id>&since=<seq>`.
 
@@ -513,32 +513,40 @@ function hashSeedPassword(password: string): string {
 }
 
 export async function runMigrationsAndSeed(pool: Pool): Promise<void> {
-  const sqlPath = path.join(__dirname, 'migrations', '001_init.sql');
-  const sql = await fs.readFile(sqlPath, 'utf8');
-  await pool.query(sql);
+  const client = await pool.connect();
+  try {
+    // Serialize concurrent container startups (api-1, api-2, simulator)
+    await client.query('SELECT pg_advisory_lock(88421)');
+    const sqlPath = path.join(__dirname, 'migrations', '001_init.sql');
+    const sql = await fs.readFile(sqlPath, 'utf8');
+    await client.query(sql);
 
-  await pool.query(
-    `INSERT INTO matches (id, title, team_a, team_b, overs_limit, status)
-     VALUES ('demo', 'India vs Australia · T5 Blitz', 'IND', 'AUS', 5, 'live')
-     ON CONFLICT (id) DO NOTHING`
-  );
+    await client.query(
+      `INSERT INTO matches (id, title, team_a, team_b, overs_limit, status)
+       VALUES ('demo', 'India vs Australia · T5 Blitz', 'IND', 'AUS', 5, 'live')
+       ON CONFLICT (id) DO NOTHING`
+    );
 
-  const adminHash = hashSeedPassword(process.env.SEED_ADMIN_PASSWORD ?? 'AdminPass123!');
-  const fanHash = hashSeedPassword(process.env.SEED_FAN_PASSWORD ?? 'FanPass123!');
+    const adminHash = hashSeedPassword(process.env.SEED_ADMIN_PASSWORD ?? 'AdminPass123!');
+    const fanHash = hashSeedPassword(process.env.SEED_FAN_PASSWORD ?? 'FanPass123!');
 
-  await pool.query(
-    `INSERT INTO users (id, email, password_hash, name, role)
-     VALUES ($1, 'admin@krikbuzz.local', $2, 'Match Admin', 'admin')
-     ON CONFLICT (email) DO NOTHING`,
-    [crypto.randomUUID(), adminHash]
-  );
+    await client.query(
+      `INSERT INTO users (id, email, password_hash, name, role)
+       VALUES ($1, 'admin@krikbuzz.local', $2, 'Match Admin', 'admin')
+       ON CONFLICT (email) DO NOTHING`,
+      [crypto.randomUUID(), adminHash]
+    );
 
-  await pool.query(
-    `INSERT INTO users (id, email, password_hash, name, role)
-     VALUES ($1, 'fan@krikbuzz.local', $2, 'Demo Fan', 'fan')
-     ON CONFLICT (email) DO NOTHING`,
-    [crypto.randomUUID(), fanHash]
-  );
+    await client.query(
+      `INSERT INTO users (id, email, password_hash, name, role)
+       VALUES ($1, 'fan@krikbuzz.local', $2, 'Demo Fan', 'fan')
+       ON CONFLICT (email) DO NOTHING`,
+      [crypto.randomUUID(), fanHash]
+    );
+  } finally {
+    await client.query('SELECT pg_advisory_unlock(88421)').catch(() => {});
+    client.release();
+  }
 }
 ```
 
@@ -1350,10 +1358,10 @@ Expected: FAIL (modules not found)
 Create `apps/server/src/realtime/eventBus.ts`:
 ```ts
 import { EventEmitter } from 'node:events';
-import type { BallRow } from '../domain/cricketEngine.js';
+import type { BallRow, MatchScorecard } from '../domain/cricketEngine.js';
 
 export type MatchEvent =
-  | { type: 'ball'; matchId: string; seq: number; ball: BallRow }
+  | { type: 'ball'; matchId: string; seq: number; ball: BallRow; scorecard?: MatchScorecard }
   | { type: 'ball_commentary'; matchId: string; seq: number; commentary: string }
   | { type: 'chat_message'; matchId: string; message: { id: string; userName: string; text: string; createdAt: string } }
   | { type: 'leaderboard_update'; matchId: string; leaderboard: Array<{ userId: string; name: string; points: number; exactHits: number }> }
@@ -1444,7 +1452,14 @@ export function attachWebSocketHub(server: http.Server, pool: Pool, bus: EventBu
       if (ev.type === 'ball') {
         if (ev.seq <= lastSentSeq) return;
         lastSentSeq = ev.seq;
-        ws.send(JSON.stringify({ type: 'ball', seq: ev.seq, ...ev.ball }));
+        ws.send(
+          JSON.stringify({
+            type: 'ball',
+            seq: ev.seq,
+            ...ev.ball,
+            ...(ev.scorecard ? { scorecard: ev.scorecard } : {}),
+          })
+        );
         return;
       }
       ws.send(JSON.stringify(ev));
@@ -1616,7 +1631,7 @@ Expected: FAIL (modules not found)
 Create `apps/server/src/services/ballService.ts`:
 ```ts
 import type { Pool } from 'pg';
-import { planNextDelivery, type BallRow, type DeliveryOverride } from '../domain/cricketEngine.js';
+import { computeScorecard, planNextDelivery, type BallRow, type DeliveryOverride, type MatchScorecard } from '../domain/cricketEngine.js';
 import type { EventBus } from '../realtime/eventBus.js';
 
 export interface EmitBallHooks {
@@ -1631,9 +1646,10 @@ export async function emitBall(
   matchId: string,
   override?: DeliveryOverride,
   hooks?: EmitBallHooks
-): Promise<{ ball: BallRow; cycle: number; completesOver: boolean; completesInnings: boolean }> {
+): Promise<{ ball: BallRow; cycle: number; completesOver: boolean; completesInnings: boolean; scorecard: MatchScorecard }> {
   const client = await pool.connect();
   let insertedBall!: BallRow;
+  let scorecard!: MatchScorecard;
   let cycle = 1;
   let completesOver = false;
   let completesInnings = false;
@@ -1690,6 +1706,15 @@ export async function emitBall(
     completesInnings = plan.completesInnings;
     completedInningsNum = plan.innings;
 
+    const updatedInnings = plan.completesMatch ? 1 : plan.completesInnings ? 2 : m.current_innings;
+    const updatedTarget = plan.completesMatch ? null : plan.completesInnings ? plan.newTargetRuns : m.target_runs;
+    scorecard = computeScorecard(
+      [...cycleBallsRes.rows, insertedBall],
+      m.overs_limit,
+      plan.completesMatch ? 2 : updatedInnings,
+      plan.completesMatch ? m.target_runs : updatedTarget
+    );
+
     if (plan.completesMatch) {
       await client.query(
         `UPDATE matches SET next_seq = $2, current_cycle = current_cycle + 1, current_innings = 1, target_runs = NULL WHERE id = $1`,
@@ -1713,10 +1738,11 @@ export async function emitBall(
     client.release();
   }
 
-  // Broadcast immediately (<50ms) before any async AI work
-  await bus.publish(matchId, { type: 'ball', matchId, seq: insertedBall.seq, ball: insertedBall });
+  // Broadcast immediately (<50ms) with precomputed scorecard (avoids client thundering herd)
+  await bus.publish(matchId, { type: 'ball', matchId, seq: insertedBall.seq, ball: insertedBall, scorecard });
 
-  if (completesOver && hooks?.onOverCompleted) {
+  // Score completed over OR partial final over when innings ends early
+  if ((completesOver || completesInnings) && hooks?.onOverCompleted) {
     await hooks.onOverCompleted(matchId, cycle, completedInningsNum, insertedBall.over_num);
   }
   if (completesInnings && hooks?.onInningsCompleted) {
@@ -1726,7 +1752,7 @@ export async function emitBall(
     hooks.onBallCreated(matchId, insertedBall);
   }
 
-  return { ball: insertedBall, cycle, completesOver, completesInnings };
+  return { ball: insertedBall, cycle, completesOver, completesInnings, scorecard };
 }
 ```
 
@@ -2090,9 +2116,12 @@ export async function placePrediction(
   }
 }
 
-export async function getLeaderboard(pool: Pool, matchId: string): Promise<LeaderboardRow[]> {
-  const matchRes = await pool.query(`SELECT current_cycle FROM matches WHERE id = $1`, [matchId]);
-  const cycle = matchRes.rows[0]?.current_cycle ?? 1;
+export async function getLeaderboard(pool: Pool, matchId: string, cycleOverride?: number): Promise<LeaderboardRow[]> {
+  let cycle = cycleOverride;
+  if (cycle === undefined) {
+    const matchRes = await pool.query(`SELECT current_cycle FROM matches WHERE id = $1`, [matchId]);
+    cycle = matchRes.rows[0]?.current_cycle ?? 1;
+  }
   const res = await pool.query<{ user_id: string; name: string; points: string; exact_hits: string }>(
     `SELECT p.user_id, u.name,
             COALESCE(SUM(p.points_awarded), 0) AS points,
@@ -2139,7 +2168,7 @@ export async function scoreCompletedOver(
   }
 
   if (pendingRes.rows.length > 0) {
-    const leaderboard = await getLeaderboard(pool, matchId);
+    const leaderboard = await getLeaderboard(pool, matchId, cycle);
     await bus.publish(matchId, { type: 'leaderboard_update', matchId, leaderboard });
   }
 }
@@ -2531,21 +2560,34 @@ export class InMemoryRateLimiter implements RateLimiter {
   }
 }
 
+const SLIDING_WINDOW_LUA = `
+redis.call('ZREMRANGEBYSCORE', KEYS[1], 0, ARGV[1])
+local count = redis.call('ZCARD', KEYS[1])
+if count >= tonumber(ARGV[2]) then
+  return 0
+end
+redis.call('ZADD', KEYS[1], ARGV[3], ARGV[4])
+redis.call('PEXPIRE', KEYS[1], ARGV[5])
+return 1
+`;
+
 export function createRedisRateLimiter(redis: Redis): RateLimiter {
   return {
     async allow(key, limit, windowMs) {
       const now = Date.now();
       const cutoff = now - windowMs;
       const member = `${now}:${crypto.randomUUID()}`;
-      const results = await redis
-        .multi()
-        .zremrangebyscore(key, 0, cutoff)
-        .zcard(key)
-        .exec();
-      const count = Number(results?.[1]?.[1] ?? 0);
-      if (count >= limit) return false;
-      await redis.multi().zadd(key, now, member).pexpire(key, windowMs).exec();
-      return true;
+      const allowed = await redis.eval(
+        SLIDING_WINDOW_LUA,
+        1,
+        key,
+        cutoff,
+        limit,
+        now,
+        member,
+        windowMs
+      );
+      return Number(allowed) === 1;
     },
   };
 }
@@ -2774,6 +2816,10 @@ export function generateFallbackCommentary(b: BallRow): string {
   return `${overBall} ${b.striker} pushes ${b.bowler} for ${b.runs_bat} run${b.runs_bat > 1 ? 's' : ''}.`;
 }
 
+function isHighSignalBall(ball: BallRow): boolean {
+  return ball.is_wicket || ball.runs_bat >= 4 || (ball.is_legal && ball.ball_in_over === 6);
+}
+
 export async function enqueueBallCommentary(
   pool: Pool,
   bus: EventBus,
@@ -2782,7 +2828,8 @@ export async function enqueueBallCommentary(
   ai?: AIClient
 ): Promise<void> {
   let commentary = '';
-  if (ai) {
+  // Reserve LLM calls for high-signal balls (wickets, 4s, 6s, over-end) to stay well within free-tier RPM/RPD
+  if (ai && isHighSignalBall(ball)) {
     const promptData = {
       over: `${ball.over_num - 1}.${ball.ball_in_over}`,
       bowler: ball.bowler,
@@ -2817,13 +2864,15 @@ export async function enqueueInningsSummary(
   innings: number,
   ai?: AIClient
 ): Promise<void> {
+  const matchRes = await pool.query<{ overs_limit: number }>(`SELECT overs_limit FROM matches WHERE id = $1`, [matchId]);
+  const oversLimit = matchRes.rows[0]?.overs_limit ?? 5;
   const ballsRes = await pool.query<BallRow>(
     `SELECT cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs,
             is_wicket, wicket_kind, dismissed_player, striker, non_striker, bowler, commentary
      FROM balls WHERE match_id = $1 AND cycle = $2 ORDER BY seq ASC`,
     [matchId, cycle]
   );
-  const scorecard = computeScorecard(ballsRes.rows, 5, innings, null);
+  const scorecard = computeScorecard(ballsRes.rows, oversLimit, innings, null);
   const inn = innings === 2 ? scorecard.innings2 : scorecard.innings1;
   const topBatter = [...inn.batting].sort((a, b) => b.runs - a.runs)[0];
   const topBowler = [...inn.bowling].sort((a, b) => b.wickets - a.wickets || a.runs - b.runs)[0];
@@ -3909,31 +3958,37 @@ export function useMatchSocket(matchId: string) {
       ws.onmessage = (ev) => {
         const msg = JSON.parse(ev.data);
         if (msg.type === 'ball') {
-          const ball = msg as Ball & { type: string };
+          const ball = msg as Ball & { type: string; scorecard?: MatchDTO['scorecard'] };
           if (ball.seq <= lastSeqRef.current) return;
           lastSeqRef.current = ball.seq;
 
+          let nextBallsSnapshot: Ball[] = [];
           setBalls((prev) => {
-            // If cycle rolled over, start fresh visual feed for the new cycle
             const base =
               activeCycleRef.current !== null && ball.cycle !== activeCycleRef.current
                 ? []
                 : prev;
             activeCycleRef.current = ball.cycle;
-            const next = [...base, ball];
-            return next;
+            nextBallsSnapshot = [...base, ball];
+            return nextBallsSnapshot;
           });
-          // Refresh computed scorecard snapshot cleanly on each ball
-          void api.getMatches().then((r) => {
-            const m = r.matches.find((x) => x.id === matchId);
-            if (m) {
-              setMatch(m);
-              setBalls((cur) => {
-                saveCachedMatchSnapshot(m, cur);
-                return cur;
-              });
-            }
-          }).catch(() => {});
+
+          if (ball.scorecard) {
+            const sc = ball.scorecard;
+            setMatch((prev) => {
+              if (!prev) return prev;
+              const updated: MatchDTO = {
+                ...prev,
+                currentCycle: ball.cycle,
+                currentInnings: sc.currentInnings,
+                targetRuns: sc.targetRuns,
+                nextSeq: ball.seq,
+                scorecard: sc,
+              };
+              saveCachedMatchSnapshot(updated, nextBallsSnapshot);
+              return updated;
+            });
+          }
         } else if (msg.type === 'ball_commentary') {
           setBalls((prev) =>
             prev.map((b) => (b.seq === msg.seq ? { ...b, commentary: msg.commentary } : b))
@@ -4693,9 +4748,48 @@ git commit -m "feat(web): add ChatTab and Voice-enabled AskTab (Bonus B3)"
 - Create: `apps/web/src/sw.ts`
 - Create: `apps/web/src/App.tsx`
 - Create: `apps/web/src/main.tsx`
+- Create: `apps/web/public/pwa-192.png`, `apps/web/public/pwa-512.png`
 - Modify: `apps/web/vite.config.ts`
 
-- [ ] **Step 1: Create `sw.ts`, `App.tsx`, `main.tsx`, and update `vite.config.ts` for PWA**
+- [ ] **Step 1: Generate valid `192x192` and `512x512` PNG PWA icons and create `sw.ts`, `App.tsx`, `main.tsx`, and `vite.config.ts`**
+
+Run once to generate valid solid emerald-dark PNG icons (no external image tool required):
+```bash
+node -e "
+const fs = require('fs'), zlib = require('zlib');
+fs.mkdirSync('apps/web/public', { recursive: true });
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (const b of buf) { c ^= b; for (let i=0;i<8;i++) c = (c>>>1) ^ (c&1 ? 0xedb88320 : 0); }
+  return (c ^ 0xffffffff) >>> 0;
+}
+function chunk(type, data) {
+  const b = Buffer.alloc(12 + data.length);
+  b.writeUInt32BE(data.length, 0); b.write(type, 4, 4, 'ascii'); data.copy(b, 8);
+  b.writeUInt32BE(crc32(b.subarray(4, 8 + data.length)), 8 + data.length);
+  return b;
+}
+function makePng(size) {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(size, 0); ihdr.writeUInt32BE(size, 4);
+  ihdr[8] = 8; ihdr[9] = 2; // 8-bit RGB
+  const row = Buffer.alloc(1 + size * 3);
+  for (let x = 0; x < size; x++) {
+    const border = x < size * 0.1 || x > size * 0.9;
+    row[1 + x*3] = border ? 16 : 9; row[2 + x*3] = border ? 185 : 17; row[3 + x*3] = border ? 129 : 26;
+  }
+  const raw = Buffer.concat(Array.from({ length: size }, () => row));
+  return Buffer.concat([
+    Buffer.from([137,80,78,71,13,10,26,10]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', zlib.deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0))
+  ]);
+}
+fs.writeFileSync('apps/web/public/pwa-192.png', makePng(192));
+fs.writeFileSync('apps/web/public/pwa-512.png', makePng(512));
+"
+```
 
 Create `apps/web/src/sw.ts`:
 ```ts
@@ -4745,7 +4839,10 @@ export default defineConfig({
         theme_color: '#09111a',
         background_color: '#09111a',
         display: 'standalone',
-        icons: [],
+        icons: [
+          { src: '/pwa-192.png', sizes: '192x192', type: 'image/png' },
+          { src: '/pwa-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
+        ],
       },
     }),
   ],
@@ -4880,6 +4977,33 @@ export function App() {
       </nav>
 
       <ScoreboardHeader match={match} connectionState={connectionState} isOfflineCache={isOfflineCache} />
+
+      {user?.role === 'admin' && token && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
+          <span className="font-bold text-amber-300 mr-auto">Admin Controls:</span>
+          <button
+            type="button"
+            onClick={() => void api.simulateBall(matchId, token, {})}
+            className="rounded-lg bg-slate-800 px-2.5 py-1 font-semibold text-slate-100 hover:bg-slate-700"
+          >
+            Simulate Ball
+          </button>
+          <button
+            type="button"
+            onClick={() => void api.simulateBall(matchId, token, { runs: 6 })}
+            className="rounded-lg bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-500"
+          >
+            Simulate 6
+          </button>
+          <button
+            type="button"
+            onClick={() => void api.simulateBall(matchId, token, { isWicket: true, wicketKind: 'bowled' })}
+            className="rounded-lg bg-rose-600 px-2.5 py-1 font-semibold text-white hover:bg-rose-500"
+          >
+            Simulate Wicket
+          </button>
+        </div>
+      )}
 
       <div role="tablist" aria-label="Match sections" className="mt-4 grid grid-cols-5 gap-1 rounded-xl bg-slate-900 p-1">
         {TABS.map((t, idx) => (
@@ -5133,6 +5257,7 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       LLM_FALLBACK_URL: ${LLM_FALLBACK_URL:-}
       LLM_FALLBACK_KEY: ${LLM_FALLBACK_KEY:-}
+      LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-llama-3.1-8b-instant}
       VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
       VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
     depends_on:
@@ -5153,6 +5278,7 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       LLM_FALLBACK_URL: ${LLM_FALLBACK_URL:-}
       LLM_FALLBACK_KEY: ${LLM_FALLBACK_KEY:-}
+      LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-llama-3.1-8b-instant}
       VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
       VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
     depends_on:
@@ -5170,6 +5296,9 @@ services:
       REDIS_URL: redis://redis:6379
       JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-key}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      LLM_FALLBACK_URL: ${LLM_FALLBACK_URL:-}
+      LLM_FALLBACK_KEY: ${LLM_FALLBACK_KEY:-}
+      LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-llama-3.1-8b-instant}
       SIM_INTERVAL_MS: 2500
       VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
       VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
@@ -5187,12 +5316,16 @@ services:
     volumes:
       - ./infra/Caddyfile:/etc/caddy/Caddyfile:ro
       - ./apps/web/dist:/srv/web:ro
+      - caddy_data:/data
+      - caddy_config:/config
     depends_on:
       - api-1
       - api-2
 
 volumes:
   pgdata:
+  caddy_data:
+  caddy_config:
 ```
 
 - [ ] **Step 2: Commit Docker & Caddy setup**
