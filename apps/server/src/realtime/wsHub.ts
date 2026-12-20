@@ -1,7 +1,7 @@
 import type http from 'node:http';
 import type { Duplex } from 'node:stream';
 import { URL } from 'node:url';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { EventBus, MatchEvent } from './eventBus.js';
 import type { BallRow } from '../domain/cricketEngine.js';
@@ -98,8 +98,9 @@ export function attachWebSocketHub(server: http.Server, pool: Pool, bus: EventBu
     ws.on('close', cleanup);
     ws.on('error', cleanup);
 
-    const client = await pool.connect();
+    let client: PoolClient | undefined;
     try {
+      client = await pool.connect();
       if (closed) return;
       await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const matchCheck = await client.query<{ current_cycle: number }>(
@@ -138,11 +139,11 @@ export function attachWebSocketHub(server: http.Server, pool: Pool, bus: EventBu
       liveBuffer.length = 0;
       replaying = false;
     } catch {
-      await client.query('ROLLBACK').catch(() => {});
+      if (client) await client.query('ROLLBACK').catch(() => {});
       cleanup();
       if (ws.readyState === WebSocket.OPEN) ws.close(1011, 'Replay failed');
     } finally {
-      client.release();
+      client?.release();
     }
   });
 

@@ -139,4 +139,66 @@ describe('WebSocket Hub zero-gap replay', () => {
     expect(closeResult.code).toBe(4004);
     expect(closeResult.reason).toBe('Match not found');
   });
+
+  it('closes with 1011 cleanly if pool.connect() rejects without unhandled rejection', async () => {
+    const failingPool = {
+      connect: async () => {
+        throw new Error('DB connection failed');
+      },
+    } as never;
+    const localBus = new InMemoryEventBus();
+    const localServer = http.createServer();
+    const localHub = attachWebSocketHub(localServer, failingPool, localBus);
+    await new Promise<void>((resolve) => localServer.listen(0, () => resolve()));
+    const localPort = (localServer.address() as { port: number }).port;
+
+    let unhandled: unknown = null;
+    const onUnhandled = (err: unknown) => {
+      unhandled = err;
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      const closeResult = await new Promise<{ code: number; reason: string }>((resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${localPort}/ws?matchId=demo`);
+        ws.on('close', (code, reason) => {
+          resolve({ code, reason: reason.toString() });
+        });
+        ws.on('error', reject);
+      });
+
+      expect(closeResult.code).toBe(1011);
+      expect(closeResult.reason).toBe('Replay failed');
+      expect(unhandled).toBeNull();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      localHub.close();
+      localServer.close();
+      await localBus.close();
+    }
+  });
+
+  it('supports 12+ concurrent subscribers without MaxListenersExceededWarning', async () => {
+    const warnings: Error[] = [];
+    const onWarning = (w: Error) => warnings.push(w);
+    process.on('warning', onWarning);
+
+    const sockets: WebSocket[] = [];
+    try {
+      await Promise.all(
+        Array.from({ length: 12 }, () => {
+          return new Promise<void>((resolve, reject) => {
+            const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=demo&since=3`);
+            sockets.push(ws);
+            ws.on('open', () => resolve());
+            ws.on('error', reject);
+          });
+        })
+      );
+      expect(warnings.filter((w) => w.name === 'MaxListenersExceededWarning')).toHaveLength(0);
+    } finally {
+      process.off('warning', onWarning);
+      for (const ws of sockets) ws.close();
+    }
+  });
 });

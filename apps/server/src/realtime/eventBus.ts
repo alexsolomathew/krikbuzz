@@ -28,6 +28,10 @@ export interface EventBus {
 export class InMemoryEventBus implements EventBus {
   private emitter = new EventEmitter();
 
+  constructor() {
+    this.emitter.setMaxListeners(0);
+  }
+
   async publish(matchId: string, event: MatchEvent): Promise<void> {
     this.emitter.emit(`match:${matchId}`, event);
   }
