@@ -1,0 +1,79 @@
+import type { AIClient } from './aiClient.js';
+
+const BLOCKLIST_PATTERNS = [
+  /\b(fuck|shit|bitch|bastard|asshole|cunt|dickhead|motherfucker|slut|whore|wanker)\b/i,
+  /\b(kill\s+yourself|kys|die\s+you|hate\s+you\s+all|go\s+die)\b/i,
+  /\b(idiot|moron|stupid\s+dog|scumbag|retard)\b/i,
+  /(https?:\/\/\S+.*){2,}/i, // spam link flood
+];
+
+export type ModerationFailMode = 'local-fallback' | 'strict';
+
+export interface ModerationResult {
+  allowed: boolean;
+  reason?: string;
+  unavailable?: boolean;
+}
+
+/**
+ * Fast stage-1 local filter checking empty text, character spam, and explicit blocklist patterns.
+ */
+export function moderateLocalChatText(text: string): { allowed: boolean; reason?: string } {
+  const trimmed = text.trim();
+  if (!trimmed) return { allowed: false, reason: 'Empty message' };
+  if (/(.)\1{11,}/.test(trimmed)) {
+    return { allowed: false, reason: 'Repeated character spam blocked' };
+  }
+  for (const pattern of BLOCKLIST_PATTERNS) {
+    if (pattern.test(trimmed)) {
+      return { allowed: false, reason: 'Message violates community guidelines' };
+    }
+  }
+  return { allowed: true };
+}
+
+/**
+ * Stage-2 LLM moderation check honoring strict vs local-fallback fail modes.
+ */
+export async function moderateWithLLM(
+  text: string,
+  ai?: AIClient,
+  failMode: ModerationFailMode = 'local-fallback'
+): Promise<ModerationResult> {
+  if (!ai) return { allowed: true };
+  const raw = await ai.generateText(
+    'You are a strict live-sports chat moderator. Reply ONLY in JSON: {"allowed": boolean, "reason": string}. Block hate speech, slurs, threats, profanity, harassment, or spam.',
+    `Message: ${JSON.stringify(text.trim())}`,
+    { json: true, maxTokens: 80, timeoutMs: 3000 }
+  );
+  if (!raw) {
+    if (failMode === 'strict') {
+      return { allowed: false, reason: 'Moderation service temporarily unavailable', unavailable: true };
+    }
+    return { allowed: true };
+  }
+  try {
+    const parsed = JSON.parse(raw) as { allowed?: boolean; reason?: string };
+    if (parsed.allowed === false) {
+      return { allowed: false, reason: parsed.reason ?? 'Blocked by AI moderation' };
+    }
+  } catch {
+    if (failMode === 'strict') {
+      return { allowed: false, reason: 'Moderation validation error', unavailable: true };
+    }
+  }
+  return { allowed: true };
+}
+
+/**
+ * Runs two-stage chat moderation (local blocklist/flood check followed by optional LLM review).
+ */
+export async function moderateChatText(
+  text: string,
+  ai?: AIClient,
+  failMode: ModerationFailMode = 'local-fallback'
+): Promise<ModerationResult> {
+  const local = moderateLocalChatText(text);
+  if (!local.allowed) return local;
+  return moderateWithLLM(text, ai, failMode);
+}
