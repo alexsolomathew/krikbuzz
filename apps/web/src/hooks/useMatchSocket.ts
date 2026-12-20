@@ -86,6 +86,16 @@ export function useMatchSocket(matchId: string) {
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
 
+    lastSeqRef.current = 0;
+    activeCycleRef.current = null;
+    gapFetchInFlightRef.current = false;
+    setMatch(null);
+    setBalls([]);
+    setLeaderboard([]);
+    setChat([]);
+    setInningsSummary(null);
+    setOfflineMeta(null);
+
     void refreshSnapshots();
 
     const connect = () => {
@@ -113,7 +123,13 @@ export function useMatchSocket(matchId: string) {
       };
 
       ws.onmessage = (ev) => {
-        const msg = JSON.parse(ev.data);
+        let msg: any;
+        try {
+          msg = JSON.parse(ev.data);
+        } catch {
+          return;
+        }
+        if (!msg || typeof msg !== 'object') return;
         if (msg.type === 'ball') {
           const ball = msg as Ball & { type: string; scorecard?: MatchDTO['scorecard'] };
           if (ball.seq <= lastSeqRef.current) return;
