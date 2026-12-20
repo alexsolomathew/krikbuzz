@@ -3962,32 +3962,29 @@ export function useMatchSocket(matchId: string) {
           if (ball.seq <= lastSeqRef.current) return;
           lastSeqRef.current = ball.seq;
 
-          let nextBallsSnapshot: Ball[] = [];
           setBalls((prev) => {
             const base =
               activeCycleRef.current !== null && ball.cycle !== activeCycleRef.current
                 ? []
                 : prev;
             activeCycleRef.current = ball.cycle;
-            nextBallsSnapshot = [...base, ball];
-            return nextBallsSnapshot;
+            return [...base, ball];
           });
 
           if (ball.scorecard) {
             const sc = ball.scorecard;
-            setMatch((prev) => {
-              if (!prev) return prev;
-              const updated: MatchDTO = {
-                ...prev,
-                currentCycle: ball.cycle,
-                currentInnings: sc.currentInnings,
-                targetRuns: sc.targetRuns,
-                nextSeq: ball.seq,
-                scorecard: sc,
-              };
-              saveCachedMatchSnapshot(updated, nextBallsSnapshot);
-              return updated;
-            });
+            setMatch((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    currentCycle: ball.cycle,
+                    currentInnings: sc.currentInnings,
+                    targetRuns: sc.targetRuns,
+                    nextSeq: ball.seq,
+                    scorecard: sc,
+                  }
+                : prev
+            );
           }
         } else if (msg.type === 'ball_commentary') {
           setBalls((prev) =>
@@ -4019,6 +4016,12 @@ export function useMatchSocket(matchId: string) {
       ws?.close();
     };
   }, [matchId, refreshSnapshots]);
+
+  useEffect(() => {
+    if (match && !isOfflineCache) {
+      saveCachedMatchSnapshot(match, balls);
+    }
+  }, [match, balls, isOfflineCache]);
 
   return { match, balls, leaderboard, chat, inningsSummary, connectionState, isOfflineCache, reload: refreshSnapshots };
 }
