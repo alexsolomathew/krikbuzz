@@ -166,14 +166,14 @@ When the `demo` match finishes both innings:
 
 ### 4.2 WebSocket Protocol (`/ws?matchId=<id>&since=<seq>`)
 
-- **Connection:** Validates `matchId` exists (`demo` or seeded match); closes with `4004` if unknown.
-- **Zero-Gap Replay Algorithm:**
+- **Connection:** Subscribes to the match `EventBus` **before** any DB await, then runs a `REPEATABLE READ READ ONLY` Postgres snapshot to validate `matchId` (closing `4004` if unknown) and fetch historical rows, preventing replay race conditions across cycle transitions.
+- **Zero-Gap Replay & Client Recovery:**
   1. Register socket listener on the match hub immediately in `replaying = true` state with `liveBuffer = []`.
-  2. Query PostgreSQL: `SELECT * FROM balls WHERE match_id = $1 AND seq > $2 ORDER BY seq ASC`.
-  3. Stream each historical row as `{ "type": "ball", "seq": <int>, ... }`, tracking `lastSentSeq`.
+  2. Query PostgreSQL inside the snapshot transaction (`seq > since` or `current_cycle` when `since = 0`).
+  3. Stream each historical row as `{ "type": "ball", "seq": <int>, ... }` (plus precomputed `scorecard` on live events), tracking `lastSentSeq`.
   4. Flush `liveBuffer`: emit any event with `seq > lastSentSeq`, updating `lastSentSeq`.
-  5. Transition `replaying = false`; all subsequent Redis Pub/Sub events for `matchId` with `seq > lastSentSeq` (for `"ball"`) or non-ball events (`ball_commentary`, `chat_message`, `leaderboard_update`, `innings_summary`) stream directly.
-- **Heartbeat:** Server pings connected clients every 25s and terminates dead sockets to prevent memory leaks.
+  5. Transition `replaying = false`; on the client, any detected sequence gap (`ball.seq > lastSeq + 1` due to transient Redis loss) triggers an immediate HTTP catch-up (`GET /api/matches/:id/balls?since=lastSeq`).
+- **Heartbeat & Backpressure:** Server pings connected clients every 25s, cleans up listeners on both `close` and `error`, and terminates slow dead sockets (`bufferedAmount > 1MB`).
 
 ---
 
@@ -187,9 +187,10 @@ When the `demo` match finishes both innings:
   - `completedOvers = Math.floor(legalBalls / 6)`, `remBalls = legalBalls % 6`.
   - Display overs: `"${completedOvers}.${remBalls}"`.
   - Run rate: `legalBalls > 0 ? Number(((totalRuns * 6) / legalBalls).toFixed(2)) : 0`.
-- **Strike Rotation & Over End:**
-  - Odd `runs_bat` (or odd bye/legbye) swaps `striker` and `non_striker`.
-  - On the 6th legal ball of an over, `striker` and `non_striker` swap again (end-of-over), bowler rotates, and over scoring triggers.
+- **Strike Rotation, Wickets & Retired Hurt:**
+  - Odd running runs (`runs_bat` or `bye`/`legbye` extras) rotate `striker` and `non_striker`.
+  - On wickets (including non-striker run-outs), the exact `dismissed_player` is marked out in the scorecard and replaced by the next batter; `retired hurt` (`is_wicket = false`) replaces the batter without incrementing team/bowler wickets.
+  - On the 6th legal ball of an over, ends rotate after any dismissal/runs, bowler rotates, and over scoring triggers atomically.
 - **Innings End:** Occurs when `wickets === 10` OR `legalBalls === overs_limit * 6` OR (in innings 2) `totalRuns >= target_runs`.
 
 ### 5.2 Predictions Locking & Scoring
@@ -202,11 +203,11 @@ When the `demo` match finishes both innings:
 
 ### 5.3 Chat Rate Limit & Moderation
 - **Rate Limit:** Redis `ZSET` per `(matchId, userId)` with 10,000 ms sliding window. Atomic check; >5 requests in 10s returns `429`.
-- **Moderation:** Fast local blocklist check + Gemini moderation prompt (3s timeout; fail-open only on LLM network error while local filter remains enforced, or strict test patterns). Toxic/abusive content returns HTTP `422 Unprocessable Entity`.
+- **Moderation:** Fast deterministic blocklist + spam/flood check followed by Gemini moderation (3s timeout). `MODERATION_FAIL_MODE` explicitly governs LLM outage behaviour (`local-fallback` keeps deterministic checks active; `strict` returns `503`). Toxic/abusive content returns HTTP `422 Unprocessable Entity`.
 
 ### 5.4 AI Grounding & Non-Blocking Commentary
-- **Commentary (M6a):** Ball inserts with `commentary: null` and broadcasts immediately. Async worker generates 1-line commentary from *only* the single ball DTO, updates `balls.commentary`, and publishes `{ type: "ball_commentary", matchId, seq, commentary }`. Deterministic template fallback ensures 100% reliability if API quota fails.
-- **Ask the Match (M6b):** TypeScript aggregator computes verified `MatchSnapshot` (team scores, overs, run rates, batting card, bowling card, fall of wickets, last 6 balls, active cycle predictions count). Gemini receives *only* `MatchSnapshot` + user question with system instruction to refuse any stat not present in `MatchSnapshot` (weather, historical records, future outcomes).
+- **Commentary (M6a):** Ball inserts with `commentary: null` and broadcasts immediately. Async worker uses LLM on high-signal balls (wickets, 4s, 6s, over-end) and deterministic cricket templates on routine balls so free-tier quota is never exhausted.
+- **Ask the Match (M6b):** TypeScript aggregator computes verified `MatchSnapshot`. Post-generation numeric grounding validator rejects any LLM reply containing numbers absent from `MatchSnapshot` and falls back to the deterministic stats engine.
 - **Innings Summary (G2):** On innings completion, Gemini produces 3 grounded highlight bullets from that innings' verified `MatchSnapshot`, broadcast via `{ type: "innings_summary", innings, highlights }`.
 
 ---
@@ -229,7 +230,9 @@ When the `demo` match finishes both innings:
 
 ## 7. Security & Operational Requirements
 
-- Passwords hashed with Node `crypto.scrypt` + per-user salt (or `bcryptjs`); JWT signed with `JWT_SECRET` (never hardcoded).
+- Passwords hashed with Node `crypto.scrypt` + per-user salt; JWT signed with explicit `JWT_SECRET` (production rejects missing/dev-default secrets and requires explicit `SEED_ADMIN_PASSWORD` / `SEED_FAN_PASSWORD`).
+- Browser sessions store JWTs in `HttpOnly; SameSite=Lax` cookies (XSS-safe) while API routes continue accepting `Authorization: Bearer <token>`; `helmet` enforces CSP and security headers.
+- Express 4 async routes wrapped in `asyncHandler` with centralized error handling.
 - No secrets committed to Git; `.env.example` documents all required variables (`DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `GEMINI_API_KEY`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`).
 - Seeded demo accounts (1 admin, 1 fan) created idempotently on startup and documented in `README.md` for evaluators.
 - Accessibility: semantic landmarks, keyboard-navigable tabs (`ArrowLeft`/`ArrowRight`), `aria-live="polite"` scoreboard region, high-contrast color tokens.

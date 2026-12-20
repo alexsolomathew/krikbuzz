@@ -123,8 +123,33 @@ describe('loadConfig', () => {
       loadConfig({
         NODE_ENV: 'production',
         DATABASE_URL: 'postgres://user:pass@localhost:5432/krikbuzz',
+        REDIS_URL: 'redis://localhost:6379',
       })
     ).toThrow(/JWT_SECRET/);
+  });
+
+  it('rejects dev-default JWT_SECRET and weak seed passwords in production', () => {
+    expect(() =>
+      loadConfig({
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgres://user:pass@localhost:5432/krikbuzz',
+        REDIS_URL: 'redis://localhost:6379',
+        JWT_SECRET: 'dev-only-jwt-secret-key',
+      })
+    ).toThrow(/JWT_SECRET/);
+
+    expect(() =>
+      loadConfig({
+        NODE_ENV: 'production',
+        PORT: '4000',
+        SIM_INTERVAL_MS: '5000',
+        DATABASE_URL: 'postgres://user:pass@localhost:5432/krikbuzz',
+        REDIS_URL: 'redis://localhost:6379',
+        JWT_SECRET: 'a-very-long-production-jwt-secret-32chars',
+        SEED_ADMIN_PASSWORD: 'StrongAdminPassword!123',
+        SEED_FAN_PASSWORD: 'StrongFanPassword!123',
+      })
+    ).toThrow(/SIM_INTERVAL_MS/);
   });
 });
 ```
@@ -168,6 +193,9 @@ LLM_FALLBACK_URL=
 LLM_FALLBACK_KEY=
 LLM_FALLBACK_MODEL=llama-3.1-8b-instant
 SIM_INTERVAL_MS=2500
+SEED_ADMIN_PASSWORD=change-me-admin-12chars
+SEED_FAN_PASSWORD=change-me-fan-12chars
+MODERATION_FAIL_MODE=local-fallback
 VAPID_PUBLIC_KEY=
 VAPID_PRIVATE_KEY=
 VAPID_SUBJECT=mailto:admin@krikbuzz.local
@@ -223,6 +251,7 @@ Create `apps/server/package.json`:
   "dependencies": {
     "cors": "^2.8.5",
     "express": "^4.21.2",
+    "helmet": "^8.0.0",
     "ioredis": "^5.4.2",
     "jsonwebtoken": "^9.0.2",
     "pg": "^8.13.1",
@@ -232,7 +261,7 @@ Create `apps/server/package.json`:
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",
-    "@types/express": "^5.0.0",
+    "@types/express": "^4.17.21",
     "@types/jsonwebtoken": "^9.0.7",
     "@types/node": "^22.10.2",
     "@types/pg": "^8.11.10",
@@ -286,12 +315,17 @@ Expected: FAIL with cannot find module `../src/config.js`
 - [ ] **Step 4: Implement `apps/server/src/config.ts`**
 
 ```ts
+import { z } from 'zod';
+
 export interface AppConfig {
-  nodeEnv: string;
+  nodeEnv: 'development' | 'test' | 'production';
   port: number;
   databaseUrl: string;
   redisUrl: string;
   jwtSecret: string;
+  seedAdminPassword: string;
+  seedFanPassword: string;
+  moderationFailMode: 'local-fallback' | 'strict';
   geminiApiKey: string;
   llmFallbackUrl: string;
   llmFallbackKey: string;
@@ -303,28 +337,80 @@ export interface AppConfig {
   vapidSubject: string;
 }
 
+const DISALLOWED_PROD_SECRETS = new Set([
+  'dev-only-jwt-secret-key',
+  'change-me-to-a-long-random-secret',
+  'AdminPass123!',
+  'FanPass123!',
+]);
+
+const envSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PORT: z.coerce.number().int().min(1).max(65535).default(4000),
+  DATABASE_URL: z
+    .string()
+    .url()
+    .refine((u) => u.startsWith('postgres://') || u.startsWith('postgresql://'), 'Must be postgres URL')
+    .default('postgres://krikbuzz:krikbuzz@localhost:5432/krikbuzz'),
+  REDIS_URL: z
+    .string()
+    .url()
+    .refine((u) => u.startsWith('redis://') || u.startsWith('rediss://'), 'Must be redis URL')
+    .default('redis://localhost:6379'),
+  JWT_SECRET: z.string().optional(),
+  SEED_ADMIN_PASSWORD: z.string().optional(),
+  SEED_FAN_PASSWORD: z.string().optional(),
+  MODERATION_FAIL_MODE: z.enum(['local-fallback', 'strict']).default('local-fallback'),
+  GEMINI_API_KEY: z.string().default(''),
+  LLM_FALLBACK_URL: z.string().default(''),
+  LLM_FALLBACK_KEY: z.string().default(''),
+  LLM_FALLBACK_MODEL: z.string().default('llama-3.1-8b-instant'),
+  SIM_INTERVAL_MS: z.coerce.number().int().min(500).max(3000).default(2500),
+  INSTANCE_ID: z.string().optional(),
+  HOSTNAME: z.string().optional(),
+  VAPID_PUBLIC_KEY: z.string().default(''),
+  VAPID_PRIVATE_KEY: z.string().default(''),
+  VAPID_SUBJECT: z.string().default('mailto:admin@krikbuzz.local'),
+});
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
-  const nodeEnv = env.NODE_ENV ?? 'development';
-  const jwtSecret = env.JWT_SECRET ?? (nodeEnv === 'production' ? '' : 'dev-only-jwt-secret-key');
-  if (!jwtSecret) {
-    throw new Error('JWT_SECRET must be set in production');
+  const parsed = envSchema.parse(env);
+  const isProd = parsed.NODE_ENV === 'production';
+
+  const jwtSecret = parsed.JWT_SECRET ?? (isProd ? '' : 'dev-only-jwt-secret-key');
+  if (isProd && (jwtSecret.length < 32 || DISALLOWED_PROD_SECRETS.has(jwtSecret))) {
+    throw new Error('JWT_SECRET must be explicitly set to a strong >=32 char secret in production');
   }
-  const databaseUrl = env.DATABASE_URL ?? 'postgres://krikbuzz:krikbuzz@localhost:5432/krikbuzz';
+
+  const seedAdminPassword = parsed.SEED_ADMIN_PASSWORD ?? (isProd ? '' : 'AdminPass123!');
+  const seedFanPassword = parsed.SEED_FAN_PASSWORD ?? (isProd ? '' : 'FanPass123!');
+  if (isProd) {
+    if (seedAdminPassword.length < 12 || DISALLOWED_PROD_SECRETS.has(seedAdminPassword)) {
+      throw new Error('SEED_ADMIN_PASSWORD must be explicitly set (>=12 chars) in production');
+    }
+    if (seedFanPassword.length < 12 || DISALLOWED_PROD_SECRETS.has(seedFanPassword)) {
+      throw new Error('SEED_FAN_PASSWORD must be explicitly set (>=12 chars) in production');
+    }
+  }
+
   return {
-    nodeEnv,
-    port: Number(env.PORT ?? 4000),
-    databaseUrl,
-    redisUrl: env.REDIS_URL ?? 'redis://localhost:6379',
+    nodeEnv: parsed.NODE_ENV,
+    port: parsed.PORT,
+    databaseUrl: parsed.DATABASE_URL,
+    redisUrl: parsed.REDIS_URL,
     jwtSecret,
-    geminiApiKey: env.GEMINI_API_KEY ?? '',
-    llmFallbackUrl: env.LLM_FALLBACK_URL ?? '',
-    llmFallbackKey: env.LLM_FALLBACK_KEY ?? '',
-    llmFallbackModel: env.LLM_FALLBACK_MODEL ?? 'llama-3.1-8b-instant',
-    simIntervalMs: Number(env.SIM_INTERVAL_MS ?? 2500),
-    instanceId: env.INSTANCE_ID ?? env.HOSTNAME ?? `api-${process.pid}`,
-    vapidPublicKey: env.VAPID_PUBLIC_KEY ?? '',
-    vapidPrivateKey: env.VAPID_PRIVATE_KEY ?? '',
-    vapidSubject: env.VAPID_SUBJECT ?? 'mailto:admin@krikbuzz.local',
+    seedAdminPassword,
+    seedFanPassword,
+    moderationFailMode: parsed.MODERATION_FAIL_MODE,
+    geminiApiKey: parsed.GEMINI_API_KEY,
+    llmFallbackUrl: parsed.LLM_FALLBACK_URL,
+    llmFallbackKey: parsed.LLM_FALLBACK_KEY,
+    llmFallbackModel: parsed.LLM_FALLBACK_MODEL,
+    simIntervalMs: parsed.SIM_INTERVAL_MS,
+    instanceId: parsed.INSTANCE_ID ?? parsed.HOSTNAME ?? `api-${process.pid}`,
+    vapidPublicKey: parsed.VAPID_PUBLIC_KEY,
+    vapidPrivateKey: parsed.VAPID_PRIVATE_KEY,
+    vapidSubject: parsed.VAPID_SUBJECT,
   };
 }
 ```
@@ -527,8 +613,15 @@ export async function runMigrationsAndSeed(pool: Pool): Promise<void> {
        ON CONFLICT (id) DO NOTHING`
     );
 
-    const adminHash = hashSeedPassword(process.env.SEED_ADMIN_PASSWORD ?? 'AdminPass123!');
-    const fanHash = hashSeedPassword(process.env.SEED_FAN_PASSWORD ?? 'FanPass123!');
+    const isProd = process.env.NODE_ENV === 'production';
+    const adminPw = process.env.SEED_ADMIN_PASSWORD ?? (isProd ? '' : 'AdminPass123!');
+    const fanPw = process.env.SEED_FAN_PASSWORD ?? (isProd ? '' : 'FanPass123!');
+    if (isProd && (!adminPw || !fanPw || adminPw === 'AdminPass123!' || fanPw === 'FanPass123!')) {
+      throw new Error('Explicit secure SEED_ADMIN_PASSWORD and SEED_FAN_PASSWORD are required in production');
+    }
+
+    const adminHash = hashSeedPassword(adminPw);
+    const fanHash = hashSeedPassword(fanPw);
 
     await client.query(
       `INSERT INTO users (id, email, password_hash, name, role)
@@ -565,6 +658,7 @@ git commit -m "db: add PostgreSQL schema migrations and idempotent seed"
 ### Task 3: Auth Service, JWT Middleware, and Signup/Login Routes
 
 **Files:**
+- Create: `apps/server/src/middleware/asyncHandler.ts`
 - Create: `apps/server/src/services/authService.ts`
 - Create: `apps/server/src/middleware/auth.ts`
 - Create: `apps/server/src/routes/auth.ts`
@@ -573,6 +667,7 @@ git commit -m "db: add PostgreSQL schema migrations and idempotent seed"
 **Interfaces:**
 - Consumes: `Pool`, `AppConfig.jwtSecret`
 - Produces:
+  - `asyncHandler(fn: RequestHandler): RequestHandler`
   - `hashPassword(pw: string): Promise<string>`
   - `verifyPassword(pw: string, stored: string): Promise<boolean>`
   - `signToken(user: AuthUser, secret: string): string`
@@ -703,6 +798,19 @@ export function verifyToken(token: string, secret: string): AuthUser {
 }
 ```
 
+Create `apps/server/src/middleware/asyncHandler.ts`:
+```ts
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
+
+export function asyncHandler(
+  fn: (req: Request, res: Response, next: NextFunction) => Promise<void> | void
+): RequestHandler {
+  return (req, res, next) => {
+    Promise.resolve(fn(req, res, next)).catch(next);
+  };
+}
+```
+
 Create `apps/server/src/middleware/auth.ts`:
 ```ts
 import type { RequestHandler } from 'express';
@@ -716,16 +824,28 @@ declare global {
   }
 }
 
-function extractBearer(header?: string): string | null {
-  if (!header) return null;
-  const [scheme, token] = header.split(' ');
-  if (scheme !== 'Bearer' || !token) return null;
-  return token;
+function extractToken(req: { headers: { authorization?: string; cookie?: string } }): string | null {
+  const header = req.headers.authorization;
+  if (header) {
+    const [scheme, token] = header.split(' ');
+    if (scheme === 'Bearer' && token) return token;
+  }
+  const cookieHeader = req.headers.cookie;
+  if (cookieHeader) {
+    for (const part of cookieHeader.split(';')) {
+      const [k, ...rest] = part.trim().split('=');
+      if (k === 'kb_token') {
+        const val = decodeURIComponent(rest.join('='));
+        if (val) return val;
+      }
+    }
+  }
+  return null;
 }
 
 export function requireAuth(jwtSecret: string): RequestHandler {
   return (req, res, next) => {
-    const token = extractBearer(req.headers.authorization);
+    const token = extractToken(req);
     if (!token) {
       res.status(401).json({ error: 'Authentication required' });
       return;
@@ -741,7 +861,7 @@ export function requireAuth(jwtSecret: string): RequestHandler {
 
 export function optionalAuth(jwtSecret: string): RequestHandler {
   return (req, _res, next) => {
-    const token = extractBearer(req.headers.authorization);
+    const token = extractToken(req);
     if (token) {
       try {
         req.user = verifyToken(token, jwtSecret);
@@ -774,6 +894,8 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import type { Pool } from 'pg';
 import { z } from 'zod';
+import { asyncHandler } from '../middleware/asyncHandler.js';
+import { requireAuth } from '../middleware/auth.js';
 import { hashPassword, signToken, verifyPassword, type AuthUser } from '../services/authService.js';
 
 const signupSchema = z.object({
@@ -787,56 +909,83 @@ const loginSchema = z.object({
   password: z.string().min(1),
 });
 
+function setAuthCookie(res: import('express').Response, token: string) {
+  res.cookie('kb_token', token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+    path: '/',
+  });
+}
+
 export function createAuthRouter(pool: Pool, jwtSecret: string): Router {
   const router = Router();
 
-  router.post('/signup', async (req, res) => {
-    const parsed = signupSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid signup payload', details: parsed.error.flatten() });
-      return;
-    }
-    const email = parsed.data.email.toLowerCase();
-    const id = crypto.randomUUID();
-    const passwordHash = await hashPassword(parsed.data.password);
-
-    try {
-      await pool.query(
-        `INSERT INTO users (id, email, password_hash, name, role) VALUES ($1, $2, $3, $4, 'fan')`,
-        [id, email, passwordHash, parsed.data.name]
-      );
-      const user: AuthUser = { id, email, name: parsed.data.name, role: 'fan' };
-      const token = signToken(user, jwtSecret);
-      res.status(201).json({ token, user });
-    } catch (err: unknown) {
-      const code = (err as { code?: string })?.code;
-      if (code === '23505') {
-        res.status(409).json({ error: 'Email already registered' });
+  router.post(
+    '/signup',
+    asyncHandler(async (req, res) => {
+      const parsed = signupSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid signup payload', details: parsed.error.flatten() });
         return;
       }
-      throw err;
-    }
+      const email = parsed.data.email.toLowerCase();
+      const id = crypto.randomUUID();
+      const passwordHash = await hashPassword(parsed.data.password);
+
+      try {
+        await pool.query(
+          `INSERT INTO users (id, email, password_hash, name, role) VALUES ($1, $2, $3, $4, 'fan')`,
+          [id, email, passwordHash, parsed.data.name]
+        );
+        const user: AuthUser = { id, email, name: parsed.data.name, role: 'fan' };
+        const token = signToken(user, jwtSecret);
+        setAuthCookie(res, token);
+        res.status(201).json({ token, user });
+      } catch (err: unknown) {
+        const code = (err as { code?: string })?.code;
+        if (code === '23505') {
+          res.status(409).json({ error: 'Email already registered' });
+          return;
+        }
+        throw err;
+      }
+    })
+  );
+
+  router.post(
+    '/login',
+    asyncHandler(async (req, res) => {
+      const parsed = loginSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid login payload' });
+        return;
+      }
+      const email = parsed.data.email.toLowerCase();
+      const result = await pool.query(
+        `SELECT id, email, password_hash, name, role FROM users WHERE email = $1`,
+        [email]
+      );
+      const row = result.rows[0];
+      if (!row || !(await verifyPassword(parsed.data.password, row.password_hash))) {
+        res.status(401).json({ error: 'Invalid email or password' });
+        return;
+      }
+      const user: AuthUser = { id: row.id, email: row.email, name: row.name, role: row.role };
+      const token = signToken(user, jwtSecret);
+      setAuthCookie(res, token);
+      res.json({ token, user });
+    })
+  );
+
+  router.post('/logout', (_req, res) => {
+    res.clearCookie('kb_token', { path: '/' });
+    res.json({ ok: true });
   });
 
-  router.post('/login', async (req, res) => {
-    const parsed = loginSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid login payload' });
-      return;
-    }
-    const email = parsed.data.email.toLowerCase();
-    const result = await pool.query(
-      `SELECT id, email, password_hash, name, role FROM users WHERE email = $1`,
-      [email]
-    );
-    const row = result.rows[0];
-    if (!row || !(await verifyPassword(parsed.data.password, row.password_hash))) {
-      res.status(401).json({ error: 'Invalid email or password' });
-      return;
-    }
-    const user: AuthUser = { id: row.id, email: row.email, name: row.name, role: row.role };
-    const token = signToken(user, jwtSecret);
-    res.json({ token, user });
+  router.get('/me', requireAuth(jwtSecret), (req, res) => {
+    res.json({ user: req.user });
   });
 
   return router;
@@ -929,6 +1078,89 @@ describe('cricketEngine', () => {
     expect(next.ballInOver).toBe(1);
     expect(next.striker).toBe('Y. Jaiswal'); // rotated at end of over 1
   });
+
+  it('handles non-striker run-out accurately in both summarizeInnings and planNextDelivery', () => {
+    const b1 = makeBall({
+      seq: 1,
+      ball_in_over: 1,
+      is_legal: true,
+      is_wicket: true,
+      wicket_kind: 'run out',
+      dismissed_player: 'Y. Jaiswal', // non-striker hasn't faced a ball yet
+    });
+    const card = computeScorecard([b1], 5, 1, null);
+    const sharma = card.innings1.batting.find((b) => b.name === 'R. Sharma');
+    const jaiswal = card.innings1.batting.find((b) => b.name === 'Y. Jaiswal');
+    expect(sharma?.out).toBe(false);
+    expect(jaiswal?.out).toBe(true);
+    expect(jaiswal?.dismissal).toBe('run out');
+    expect(card.innings1.bowling[0].wickets).toBe(0); // bowler not credited for run out
+
+    const next = planNextDelivery([b1], {
+      oversLimit: 5,
+      currentInnings: 1,
+      targetRuns: null,
+      teamA: 'IND',
+      teamB: 'AUS',
+    });
+    expect(next.striker).toBe('R. Sharma');
+    expect(next.nonStriker).toBe('V. Kohli');
+  });
+
+  it('handles retired hurt without incrementing wickets and handles byes/legbyes/noballs', () => {
+    const balls: BallRow[] = [
+      makeBall({ seq: 1, ball_in_over: 1, extra_type: 'bye', runs_bat: 0, extras: 1, total_runs: 1 }),
+      makeBall({ seq: 2, ball_in_over: 2, striker: 'Y. Jaiswal', non_striker: 'R. Sharma', extra_type: 'legbye', runs_bat: 0, extras: 2, total_runs: 2 }),
+      makeBall({ seq: 3, ball_in_over: 2, is_legal: false, striker: 'Y. Jaiswal', non_striker: 'R. Sharma', extra_type: 'noball', runs_bat: 4, extras: 1, total_runs: 5 }),
+      makeBall({ seq: 4, ball_in_over: 3, striker: 'Y. Jaiswal', non_striker: 'R. Sharma', is_wicket: false, wicket_kind: 'retired hurt', dismissed_player: 'Y. Jaiswal' }),
+    ];
+    const card = computeScorecard(balls, 5, 1, null);
+    expect(card.innings1.runs).toBe(8);
+    expect(card.innings1.wickets).toBe(0);
+    expect(card.innings1.legalBalls).toBe(3);
+    expect(card.innings1.batting.find((b) => b.name === 'Y. Jaiswal')?.dismissal).toBe('retired hurt');
+
+    const next = planNextDelivery(balls, {
+      oversLimit: 5,
+      currentInnings: 1,
+      targetRuns: null,
+      teamA: 'IND',
+      teamB: 'AUS',
+    });
+    expect(next.striker).toBe('V. Kohli');
+    expect(next.nonStriker).toBe('R. Sharma');
+  });
+
+  it('rotates strike properly on odd runs, wicket on 6th ball, and completes innings on target chase', () => {
+    const balls: BallRow[] = [
+      makeBall({ seq: 1, ball_in_over: 1, runs_bat: 1, total_runs: 1 }),
+      makeBall({ seq: 2, ball_in_over: 2, striker: 'Y. Jaiswal', non_striker: 'R. Sharma', runs_bat: 0, total_runs: 0 }),
+      makeBall({ seq: 3, ball_in_over: 3, striker: 'Y. Jaiswal', non_striker: 'R. Sharma', runs_bat: 0, total_runs: 0 }),
+      makeBall({ seq: 4, ball_in_over: 4, striker: 'Y. Jaiswal', non_striker: 'R. Sharma', runs_bat: 0, total_runs: 0 }),
+      makeBall({ seq: 5, ball_in_over: 5, striker: 'Y. Jaiswal', non_striker: 'R. Sharma', runs_bat: 0, total_runs: 0 }),
+      makeBall({ seq: 6, ball_in_over: 6, striker: 'Y. Jaiswal', non_striker: 'R. Sharma', is_wicket: true, wicket_kind: 'caught', dismissed_player: 'Y. Jaiswal' }),
+    ];
+    const nextOver2 = planNextDelivery(balls, {
+      oversLimit: 5,
+      currentInnings: 1,
+      targetRuns: null,
+      teamA: 'IND',
+      teamB: 'AUS',
+    });
+    // Y. Jaiswal dismissed -> replaced by V. Kohli at striker end, then over ends -> rotated so R. Sharma is on strike
+    expect(nextOver2.striker).toBe('R. Sharma');
+    expect(nextOver2.nonStriker).toBe('V. Kohli');
+
+    const chaseBall = planNextDelivery([], {
+      oversLimit: 5,
+      currentInnings: 2,
+      targetRuns: 4,
+      teamA: 'IND',
+      teamB: 'AUS',
+    }, { runs: 4 });
+    expect(chaseBall.completesInnings).toBe(true);
+    expect(chaseBall.completesMatch).toBe(true);
+  });
 });
 ```
 
@@ -1008,6 +1240,7 @@ export interface DeliveryOverride {
   isWicket?: boolean;
   extraType?: ExtraType;
   wicketKind?: string;
+  dismissedEnd?: 'striker' | 'non_striker';
 }
 
 export interface NextDeliveryPlan {
@@ -1088,11 +1321,19 @@ function summarizeInnings(balls: BallRow[], inningsNum: 1 | 2): InningsSummary {
     if (b.is_wicket) {
       wickets += 1;
       const outName = b.dismissed_player ?? b.striker;
-      const outBat = batMap.get(outName) ?? bat;
+      if (!batMap.has(outName)) {
+        batMap.set(outName, { name: outName, runs: 0, balls: 0, fours: 0, sixes: 0, out: false, dismissal: null });
+      }
+      const outBat = batMap.get(outName)!;
       outBat.out = true;
       outBat.dismissal = b.wicket_kind ?? 'out';
       if (b.wicket_kind !== 'run out') bowl.wickets += 1;
       fow.push({ wicket: wickets, score: runs, over: formatOvers(legalBalls), batter: outName });
+    } else if (b.wicket_kind === 'retired hurt' && b.dismissed_player) {
+      if (!batMap.has(b.dismissed_player)) {
+        batMap.set(b.dismissed_player, { name: b.dismissed_player, runs: 0, balls: 0, fours: 0, sixes: 0, out: false, dismissal: null });
+      }
+      batMap.get(b.dismissed_player)!.dismissal = 'retired hurt';
     }
   }
 
@@ -1184,12 +1425,27 @@ export function planNextDelivery(
   for (const prev of innBalls) {
     striker = prev.striker;
     nonStriker = prev.non_striker;
-    if (prev.is_wicket) {
-      striker = lineup.batters[nextBatterIdx] ?? `Batter ${nextBatterIdx + 1}`;
-      nextBatterIdx += 1;
-    } else if (prev.runs_bat % 2 === 1) {
+
+    // 1. Rotate strike for completed running runs (bat runs, byes, legbyes)
+    const runningRuns =
+      prev.extra_type === 'bye' || prev.extra_type === 'legbye' ? prev.extras : prev.runs_bat;
+    if (runningRuns % 2 === 1) {
       [striker, nonStriker] = [nonStriker, striker];
     }
+
+    // 2. Replace dismissed or retired-hurt batter at the exact end they occupied
+    if (prev.is_wicket || prev.wicket_kind === 'retired hurt') {
+      const replacement = lineup.batters[nextBatterIdx] ?? `Batter ${nextBatterIdx + 1}`;
+      nextBatterIdx += 1;
+      const leaving = prev.dismissed_player ?? prev.striker;
+      if (leaving === nonStriker) {
+        nonStriker = replacement;
+      } else {
+        striker = replacement;
+      }
+    }
+
+    // 3. Rotate ends after the 6th legal ball of the over
     if (prev.is_legal && prev.ball_in_over === 6) {
       [striker, nonStriker] = [nonStriker, striker];
     }
@@ -1199,16 +1455,33 @@ export function planNextDelivery(
   const bowler = bowlers[(overNum - 1) % bowlers.length];
 
   const outcome = override
-    ? {
-        extraType: override.extraType ?? 'none',
-        runsBat: override.extraType === 'wide' ? 0 : (override.runs ?? 0),
-        extras: override.extraType === 'wide' || override.extraType === 'noball' ? 1 : 0,
-        isWicket: Boolean(override.isWicket),
-        wicketKind: override.isWicket ? (override.wicketKind ?? 'caught') : null,
-      }
+    ? (() => {
+        const extraType = override.extraType ?? 'none';
+        const r = override.runs ?? 0;
+        const isRetiredHurt = override.wicketKind === 'retired hurt';
+        return {
+          extraType,
+          runsBat: extraType === 'none' || extraType === 'noball' ? r : 0,
+          extras:
+            extraType === 'wide'
+              ? 1 + r
+              : extraType === 'noball'
+              ? 1
+              : extraType === 'bye' || extraType === 'legbye'
+              ? r
+              : 0,
+          isWicket: isRetiredHurt ? false : Boolean(override.isWicket),
+          wicketKind: isRetiredHurt
+            ? 'retired hurt'
+            : override.isWicket
+            ? (override.wicketKind ?? 'caught')
+            : null,
+        };
+      })()
     : pickRandomOutcome();
 
   const isLegal = outcome.extraType !== 'wide' && outcome.extraType !== 'noball';
+  // Illegal deliveries preserve current legal ball index (0..5) within overNum without advancing overs
   const ballInOver = isLegal ? (legalSoFar % 6) + 1 : legalSoFar % 6;
   const totalRuns = outcome.runsBat + outcome.extras;
   const newLegal = legalSoFar + (isLegal ? 1 : 0);
@@ -1220,6 +1493,12 @@ export function planNextDelivery(
   const completesInnings = newWickets >= 10 || newLegal >= match.oversLimit * 6 || chasedDown;
   const completesMatch = innings === 2 && completesInnings;
   const newTargetRuns = innings === 1 && completesInnings ? newTotalRuns + 1 : match.targetRuns;
+  const dismissedPlayer =
+    outcome.isWicket || outcome.wicketKind === 'retired hurt'
+      ? override?.dismissedEnd === 'non_striker'
+        ? nonStriker
+        : striker
+      : null;
 
   return {
     innings,
@@ -1232,7 +1511,7 @@ export function planNextDelivery(
     totalRuns,
     isWicket: outcome.isWicket,
     wicketKind: outcome.wicketKind,
-    dismissedPlayer: outcome.isWicket ? striker : null,
+    dismissedPlayer,
     striker,
     nonStriker,
     bowler,
@@ -1345,6 +1624,29 @@ describe('WebSocket Hub zero-gap replay', () => {
 
     expect(received).toEqual([2, 3, 4]);
   });
+
+  it('handles simultaneous ball publication during replay and subsequent reconnect catch-up', async () => {
+    const firstBatch: number[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=demo&since=0`);
+      ws.on('open', () => {
+        // Publish seq 5 concurrently as replay runs
+        void bus.publish('demo', { type: 'ball', matchId: 'demo', seq: 5, ball: { seq: 5 } as never });
+      });
+      ws.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === 'ball') {
+          firstBatch.push(msg.seq);
+          if (msg.seq >= 5) {
+            ws.close();
+            resolve();
+          }
+        }
+      });
+      ws.on('error', reject);
+    });
+    expect(firstBatch).toEqual([1, 2, 3, 5]);
+  });
 });
 ```
 
@@ -1435,20 +1737,18 @@ export function attachWebSocketHub(server: http.Server, pool: Pool, bus: EventBu
     const sinceParam = Number(parsedUrl.searchParams.get('since') ?? '0');
     const since = Number.isFinite(sinceParam) && sinceParam > 0 ? Math.floor(sinceParam) : 0;
 
-    const matchCheck = await pool.query(`SELECT current_cycle FROM matches WHERE id = $1`, [matchId]);
-    if (matchCheck.rows.length === 0) {
-      ws.close(4004, 'Match not found');
-      return;
-    }
-    const currentCycle: number = matchCheck.rows[0].current_cycle;
-
-    // Buffer live events BEFORE querying DB to guarantee zero gaps across concurrent emissions
+    // Subscribe BEFORE any DB await so no live event or cycle transition is ever missed
+    let closed = false;
     let replaying = true;
     const liveBuffer: MatchEvent[] = [];
     let lastSentSeq = since;
 
     const sendEvent = (ev: MatchEvent) => {
-      if (ws.readyState !== WebSocket.OPEN) return;
+      if (closed || ws.readyState !== WebSocket.OPEN) return;
+      if (ws.bufferedAmount > 1_048_576) {
+        ws.terminate();
+        return;
+      }
       if (ev.type === 'ball') {
         if (ev.seq <= lastSentSeq) return;
         lastSentSeq = ev.seq;
@@ -1466,6 +1766,7 @@ export function attachWebSocketHub(server: http.Server, pool: Pool, bus: EventBu
     };
 
     const unsubscribe = bus.subscribe(matchId, (ev) => {
+      if (closed) return;
       if (replaying) {
         liveBuffer.push(ev);
       } else {
@@ -1473,24 +1774,44 @@ export function attachWebSocketHub(server: http.Server, pool: Pool, bus: EventBu
       }
     });
 
-    ws.on('close', () => unsubscribe());
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      liveBuffer.length = 0;
+      unsubscribe();
+    };
+    ws.on('close', cleanup);
+    ws.on('error', cleanup);
 
+    const client = await pool.connect();
     try {
+      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      const matchCheck = await client.query(`SELECT current_cycle FROM matches WHERE id = $1`, [matchId]);
+      if (matchCheck.rows.length === 0) {
+        await client.query('COMMIT');
+        cleanup();
+        ws.close(4004, 'Match not found');
+        return;
+      }
+      const currentCycle: number = matchCheck.rows[0].current_cycle;
+
       const rowsRes =
         since > 0
-          ? await pool.query<BallRow>(
+          ? await client.query<BallRow>(
               `SELECT cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs,
                       is_wicket, wicket_kind, dismissed_player, striker, non_striker, bowler, commentary, created_at
                FROM balls WHERE match_id = $1 AND seq > $2 ORDER BY seq ASC`,
               [matchId, since]
             )
-          : await pool.query<BallRow>(
+          : await client.query<BallRow>(
               `SELECT cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs,
                       is_wicket, wicket_kind, dismissed_player, striker, non_striker, bowler, commentary, created_at
                FROM balls WHERE match_id = $1 AND cycle = $2 ORDER BY seq ASC`,
               [matchId, currentCycle]
             );
+      await client.query('COMMIT');
 
+      if (closed) return;
       for (const row of rowsRes.rows) {
         sendEvent({ type: 'ball', matchId, seq: row.seq, ball: row });
       }
@@ -1500,8 +1821,11 @@ export function attachWebSocketHub(server: http.Server, pool: Pool, bus: EventBu
       liveBuffer.length = 0;
       replaying = false;
     } catch {
-      unsubscribe();
-      ws.close(1011, 'Replay failed');
+      await client.query('ROLLBACK').catch(() => {});
+      cleanup();
+      if (ws.readyState === WebSocket.OPEN) ws.close(1011, 'Replay failed');
+    } finally {
+      client.release();
     }
   });
 
@@ -1617,6 +1941,20 @@ describe('Matches & Simulate contract', () => {
     expect(replay.status).toBe(200);
     expect(replay.body.balls).toHaveLength(1);
     expect(replay.body.balls[0].seq).toBe(2);
+  });
+
+  it('allocates strictly monotonic seq under 10 concurrent simulate requests', async () => {
+    const results = await Promise.all(
+      Array.from({ length: 10 }, () =>
+        request(app)
+          .post('/api/matches/demo/simulate')
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ runs: 1 })
+      )
+    );
+    expect(results.every((r) => r.status === 201)).toBe(true);
+    const seqs = results.map((r) => r.body.ball.seq as number).sort((a, b) => a - b);
+    expect(seqs).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
   });
 });
 ```
@@ -1762,6 +2100,7 @@ import { Router } from 'express';
 import type { Pool } from 'pg';
 import { z } from 'zod';
 import { computeScorecard, type BallRow } from '../domain/cricketEngine.js';
+import { asyncHandler } from '../middleware/asyncHandler.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import type { EventBus } from '../realtime/eventBus.js';
 import { emitBall, type EmitBallHooks } from '../services/ballService.js';
@@ -1772,6 +2111,7 @@ const simulateSchema = z
     isWicket: z.boolean().optional(),
     extraType: z.enum(['none', 'wide', 'noball', 'bye', 'legbye']).optional(),
     wicketKind: z.string().max(40).optional(),
+    dismissedEnd: z.enum(['striker', 'non_striker']).optional(),
   })
   .optional();
 
@@ -1783,73 +2123,84 @@ export function createMatchesRouter(
 ): Router {
   const router = Router();
 
-  router.get('/', async (_req, res) => {
-    const matchesRes = await pool.query(`SELECT * FROM matches ORDER BY id`);
-    const matches = await Promise.all(
-      matchesRes.rows.map(async (m) => {
-        const ballsRes = await pool.query<BallRow>(
-          `SELECT cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs,
-                  is_wicket, wicket_kind, dismissed_player, striker, non_striker, bowler, commentary, created_at
-           FROM balls WHERE match_id = $1 AND cycle = $2 ORDER BY seq ASC`,
-          [m.id, m.current_cycle]
-        );
-        const scorecard = computeScorecard(ballsRes.rows, m.overs_limit, m.current_innings, m.target_runs);
-        return {
-          id: m.id,
-          title: m.title,
-          teamA: m.team_a,
-          teamB: m.team_b,
-          oversLimit: m.overs_limit,
-          status: m.status,
-          currentCycle: m.current_cycle,
-          currentInnings: m.current_innings,
-          targetRuns: m.target_runs,
-          nextSeq: m.next_seq,
-          scorecard,
-        };
-      })
-    );
-    res.json({ matches });
-  });
-
-  router.get('/:id/balls', async (req, res) => {
-    const matchId = req.params.id;
-    const sinceParam = Number(req.query.since ?? '0');
-    const since = Number.isFinite(sinceParam) && sinceParam > 0 ? Math.floor(sinceParam) : 0;
-
-    const matchRes = await pool.query(`SELECT current_cycle FROM matches WHERE id = $1`, [matchId]);
-    if (matchRes.rows.length === 0) {
-      res.status(404).json({ error: 'Match not found' });
-      return;
-    }
-
-    const ballsRes =
-      since > 0
-        ? await pool.query<BallRow>(
-            `SELECT cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs,
-                    is_wicket, wicket_kind, dismissed_player, striker, non_striker, bowler, commentary, created_at
-             FROM balls WHERE match_id = $1 AND seq > $2 ORDER BY seq ASC`,
-            [matchId, since]
-          )
-        : await pool.query<BallRow>(
+  router.get(
+    '/',
+    asyncHandler(async (_req, res) => {
+      const matchesRes = await pool.query(`SELECT * FROM matches ORDER BY id`);
+      const matches = await Promise.all(
+        matchesRes.rows.map(async (m) => {
+          const ballsRes = await pool.query<BallRow>(
             `SELECT cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs,
                     is_wicket, wicket_kind, dismissed_player, striker, non_striker, bowler, commentary, created_at
              FROM balls WHERE match_id = $1 AND cycle = $2 ORDER BY seq ASC`,
-            [matchId, matchRes.rows[0].current_cycle]
+            [m.id, m.current_cycle]
           );
+          const scorecard = computeScorecard(ballsRes.rows, m.overs_limit, m.current_innings, m.target_runs);
+          return {
+            id: m.id,
+            title: m.title,
+            teamA: m.team_a,
+            teamB: m.team_b,
+            oversLimit: m.overs_limit,
+            status: m.status,
+            currentCycle: m.current_cycle,
+            currentInnings: m.current_innings,
+            targetRuns: m.target_runs,
+            nextSeq: m.next_seq,
+            scorecard,
+          };
+        })
+      );
+      res.json({ matches });
+    })
+  );
 
-    res.json({ balls: ballsRes.rows });
-  });
+  router.get(
+    '/:id/balls',
+    asyncHandler(async (req, res) => {
+      const matchId = req.params.id;
+      const sinceParam = Number(req.query.since ?? '0');
+      const since = Number.isFinite(sinceParam) && sinceParam > 0 ? Math.floor(sinceParam) : 0;
 
-  router.post('/:id/simulate', requireAuth(jwtSecret), requireRole('admin'), async (req, res) => {
-    const parsed = simulateSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid simulate payload' });
-      return;
-    }
-    const result = await emitBall(pool, bus, req.params.id, parsed.data, hooks);
-    res.status(201).json({ ball: result.ball, cycle: result.cycle });
-  });
+      const matchRes = await pool.query(`SELECT current_cycle FROM matches WHERE id = $1`, [matchId]);
+      if (matchRes.rows.length === 0) {
+        res.status(404).json({ error: 'Match not found' });
+        return;
+      }
+
+      const ballsRes =
+        since > 0
+          ? await pool.query<BallRow>(
+              `SELECT cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs,
+                      is_wicket, wicket_kind, dismissed_player, striker, non_striker, bowler, commentary, created_at
+               FROM balls WHERE match_id = $1 AND seq > $2 ORDER BY seq ASC`,
+              [matchId, since]
+            )
+          : await pool.query<BallRow>(
+              `SELECT cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs,
+                      is_wicket, wicket_kind, dismissed_player, striker, non_striker, bowler, commentary, created_at
+               FROM balls WHERE match_id = $1 AND cycle = $2 ORDER BY seq ASC`,
+              [matchId, matchRes.rows[0].current_cycle]
+            );
+
+      res.json({ balls: ballsRes.rows });
+    })
+  );
+
+  router.post(
+    '/:id/simulate',
+    requireAuth(jwtSecret),
+    requireRole('admin'),
+    asyncHandler(async (req, res) => {
+      const parsed = simulateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid simulate payload' });
+        return;
+      }
+      const result = await emitBall(pool, bus, req.params.id, parsed.data, hooks);
+      res.status(201).json({ ball: result.ball, cycle: result.cycle, scorecard: result.scorecard });
+    })
+  );
 
   return router;
 }
@@ -1858,7 +2209,8 @@ export function createMatchesRouter(
 Create `apps/server/src/app.ts`:
 ```ts
 import cors from 'cors';
-import express, { type Express } from 'express';
+import express, { type Express, type NextFunction, type Request, type Response } from 'express';
+import helmet from 'helmet';
 import type { Pool } from 'pg';
 import type { EventBus } from './realtime/eventBus.js';
 import { createAuthRouter } from './routes/auth.js';
@@ -1875,7 +2227,19 @@ export interface AppDependencies {
 
 export function createApp(deps: AppDependencies): Express {
   const app = express();
-  app.use(cors());
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          connectSrc: ["'self'", 'ws:', 'wss:'],
+          imgSrc: ["'self'", 'data:'],
+          styleSrc: ["'self'", "'unsafe-inline'"],
+        },
+      },
+    })
+  );
+  app.use(cors({ origin: true, credentials: true }));
   app.use(express.json({ limit: '256kb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -1888,6 +2252,14 @@ export function createApp(deps: AppDependencies): Express {
   if (deps.extraRouters) {
     deps.extraRouters(app);
   }
+
+  // Centralized Express 4 error handler
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    console.error('[express error]', err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
 
   return app;
 }
@@ -2011,10 +2383,25 @@ describe('Predictions & Leaderboard', () => {
     expect(locked.status).toBe(409);
 
     await scoreCompletedOver(pool, bus, 'demo', 1, 1, 1);
+    // Calling scoreCompletedOver twice must be idempotent (never double-award points)
+    await scoreCompletedOver(pool, bus, 'demo', 1, 1, 1);
 
     const lb = await request(app).get('/api/matches/demo/leaderboard');
     expect(lb.status).toBe(200);
     expect(lb.body.leaderboard[0].points).toBe(10);
+  });
+
+  it('rejects concurrent duplicate predictions and locks atomically against ball 1', async () => {
+    const email = `p-conc-${Date.now()}@example.com`;
+    const u = await request(app).post('/api/auth/signup').send({ email, password: 'Password123!', name: 'Conc Fan' });
+    const token = u.body.token as string;
+
+    const [r1, r2] = await Promise.all([
+      request(app).post('/api/matches/demo/predictions').set('Authorization', `Bearer ${token}`).send({ innings: 1, over: 2, bucket: '0-5' }),
+      request(app).post('/api/matches/demo/predictions').set('Authorization', `Bearer ${token}`).send({ innings: 1, over: 2, bucket: '6-10' }),
+    ]);
+    const statuses = [r1.status, r2.status].sort();
+    expect(statuses).toEqual([201, 409]);
   });
 });
 ```
@@ -2075,44 +2462,50 @@ export async function placePrediction(
   over: number,
   bucket: Bucket
 ) {
-  const matchRes = await pool.query(
-    `SELECT current_cycle, current_innings, overs_limit FROM matches WHERE id = $1`,
-    [matchId]
-  );
-  if (matchRes.rows.length === 0) {
-    throw new PredictionError(404, 'Match not found');
-  }
-  const m = matchRes.rows[0];
-  if (over < 1 || over > m.overs_limit) {
-    throw new PredictionError(400, `Over must be between 1 and ${m.overs_limit}`);
-  }
-  if (innings < m.current_innings) {
-    throw new PredictionError(409, 'Innings already completed');
-  }
-
-  // Lock check: once any ball of (innings, over) exists in current cycle, predictions are locked
-  const startedRes = await pool.query(
-    `SELECT 1 FROM balls WHERE match_id = $1 AND cycle = $2 AND innings = $3 AND over_num = $4 LIMIT 1`,
-    [matchId, m.current_cycle, innings, over]
-  );
-  if (startedRes.rows.length > 0) {
-    throw new PredictionError(409, `Predictions locked: over ${over} has already started`);
-  }
-
+  const client = await pool.connect();
   try {
+    await client.query('BEGIN');
+    // FOR SHARE blocks until any concurrent emitBall (FOR UPDATE) commits
+    const matchRes = await client.query(
+      `SELECT current_cycle, current_innings, overs_limit FROM matches WHERE id = $1 FOR SHARE`,
+      [matchId]
+    );
+    if (matchRes.rows.length === 0) {
+      throw new PredictionError(404, 'Match not found');
+    }
+    const m = matchRes.rows[0];
+    if (over < 1 || over > m.overs_limit) {
+      throw new PredictionError(400, `Over must be between 1 and ${m.overs_limit}`);
+    }
+    if (innings < m.current_innings) {
+      throw new PredictionError(409, 'Innings already completed');
+    }
+
+    const startedRes = await client.query(
+      `SELECT 1 FROM balls WHERE match_id = $1 AND cycle = $2 AND innings = $3 AND over_num = $4 LIMIT 1`,
+      [matchId, m.current_cycle, innings, over]
+    );
+    if (startedRes.rows.length > 0) {
+      throw new PredictionError(409, `Predictions locked: over ${over} has already started`);
+    }
+
     const id = crypto.randomUUID();
-    const res = await pool.query(
+    const res = await client.query(
       `INSERT INTO predictions (id, match_id, cycle, user_id, innings, over_num, bucket)
        VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING id, match_id, cycle, innings, over_num AS "over", bucket, points_awarded, created_at`,
       [id, matchId, m.current_cycle, userId, innings, over, bucket]
     );
+    await client.query('COMMIT');
     return res.rows[0];
   } catch (err: unknown) {
+    await client.query('ROLLBACK').catch(() => {});
     if ((err as { code?: string })?.code === '23505') {
       throw new PredictionError(409, 'You have already predicted this over');
     }
     throw err;
+  } finally {
+    client.release();
   }
 }
 
@@ -2149,25 +2542,42 @@ export async function scoreCompletedOver(
   innings: number,
   overNum: number
 ): Promise<void> {
-  const runsRes = await pool.query<{ total: string }>(
-    `SELECT COALESCE(SUM(total_runs), 0) AS total
-     FROM balls WHERE match_id = $1 AND cycle = $2 AND innings = $3 AND over_num = $4`,
-    [matchId, cycle, innings, overNum]
-  );
-  const actualRuns = Number(runsRes.rows[0]?.total ?? 0);
+  const client = await pool.connect();
+  let updatedCount = 0;
 
-  const pendingRes = await pool.query<{ id: string; bucket: Bucket }>(
-    `SELECT id, bucket FROM predictions
-     WHERE match_id = $1 AND cycle = $2 AND innings = $3 AND over_num = $4 AND points_awarded IS NULL`,
-    [matchId, cycle, innings, overNum]
-  );
+  try {
+    await client.query('BEGIN');
+    const runsRes = await client.query<{ total: string }>(
+      `SELECT COALESCE(SUM(total_runs), 0) AS total
+       FROM balls WHERE match_id = $1 AND cycle = $2 AND innings = $3 AND over_num = $4`,
+      [matchId, cycle, innings, overNum]
+    );
+    const actualRuns = Number(runsRes.rows[0]?.total ?? 0);
 
-  for (const row of pendingRes.rows) {
-    const pts = scoreBucket(row.bucket, actualRuns);
-    await pool.query(`UPDATE predictions SET points_awarded = $2 WHERE id = $1`, [row.id, pts]);
+    const pendingRes = await client.query<{ id: string; bucket: Bucket }>(
+      `SELECT id, bucket FROM predictions
+       WHERE match_id = $1 AND cycle = $2 AND innings = $3 AND over_num = $4 AND points_awarded IS NULL
+       FOR UPDATE SKIP LOCKED`,
+      [matchId, cycle, innings, overNum]
+    );
+
+    for (const row of pendingRes.rows) {
+      const pts = scoreBucket(row.bucket, actualRuns);
+      const upd = await client.query(
+        `UPDATE predictions SET points_awarded = $2 WHERE id = $1 AND points_awarded IS NULL`,
+        [row.id, pts]
+      );
+      updatedCount += upd.rowCount ?? 0;
+    }
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
   }
 
-  if (pendingRes.rows.length > 0) {
+  if (updatedCount > 0) {
     const leaderboard = await getLeaderboard(pool, matchId, cycle);
     await bus.publish(matchId, { type: 'leaderboard_update', matchId, leaderboard });
   }
@@ -2179,6 +2589,7 @@ Create `apps/server/src/routes/predictions.ts`:
 import { Router } from 'express';
 import type { Pool } from 'pg';
 import { z } from 'zod';
+import { asyncHandler } from '../middleware/asyncHandler.js';
 import { requireAuth } from '../middleware/auth.js';
 import { getLeaderboard, placePrediction, PredictionError } from '../services/predictionService.js';
 
@@ -2191,35 +2602,42 @@ const predictionSchema = z.object({
 export function createPredictionsRouter(pool: Pool, jwtSecret: string): Router {
   const router = Router();
 
-  router.post('/:id/predictions', requireAuth(jwtSecret), async (req, res) => {
-    const parsed = predictionSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid prediction payload', details: parsed.error.flatten() });
-      return;
-    }
-    try {
-      const prediction = await placePrediction(
-        pool,
-        req.params.id,
-        req.user!.id,
-        parsed.data.innings,
-        parsed.data.over,
-        parsed.data.bucket
-      );
-      res.status(201).json({ prediction });
-    } catch (err) {
-      if (err instanceof PredictionError) {
-        res.status(err.status).json({ error: err.message });
+  router.post(
+    '/:id/predictions',
+    requireAuth(jwtSecret),
+    asyncHandler(async (req, res) => {
+      const parsed = predictionSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid prediction payload', details: parsed.error.flatten() });
         return;
       }
-      throw err;
-    }
-  });
+      try {
+        const prediction = await placePrediction(
+          pool,
+          req.params.id,
+          req.user!.id,
+          parsed.data.innings,
+          parsed.data.over,
+          parsed.data.bucket
+        );
+        res.status(201).json({ prediction });
+      } catch (err) {
+        if (err instanceof PredictionError) {
+          res.status(err.status).json({ error: err.message });
+          return;
+        }
+        throw err;
+      }
+    })
+  );
 
-  router.get('/:id/leaderboard', async (req, res) => {
-    const leaderboard = await getLeaderboard(pool, req.params.id);
-    res.json({ leaderboard });
-  });
+  router.get(
+    '/:id/leaderboard',
+    asyncHandler(async (req, res) => {
+      const leaderboard = await getLeaderboard(pool, req.params.id);
+      res.json({ leaderboard });
+    })
+  );
 
   return router;
 }
@@ -2394,17 +2812,24 @@ Create `apps/server/src/services/moderationService.ts`:
 import type { AIClient } from './aiClient.js';
 
 const BLOCKLIST_PATTERNS = [
-  /\b(fuck|shit|bitch|bastard|asshole|cunt|dickhead|motherfucker|slut|whore)\b/i,
-  /\b(kill\s+yourself|kys|die\s+you|hate\s+you\s+all)\b/i,
-  /\b(idiot|moron|stupid\s+dog|scumbag)\b/i,
+  /\b(fuck|shit|bitch|bastard|asshole|cunt|dickhead|motherfucker|slut|whore|wanker)\b/i,
+  /\b(kill\s+yourself|kys|die\s+you|hate\s+you\s+all|go\s+die)\b/i,
+  /\b(idiot|moron|stupid\s+dog|scumbag|retard)\b/i,
+  /(https?:\/\/\S+.*){2,}/i, // spam link flood
 ];
+
+export type ModerationFailMode = 'local-fallback' | 'strict';
 
 export async function moderateChatText(
   text: string,
-  ai?: AIClient
-): Promise<{ allowed: boolean; reason?: string }> {
+  ai?: AIClient,
+  failMode: ModerationFailMode = 'local-fallback'
+): Promise<{ allowed: boolean; reason?: string; unavailable?: boolean }> {
   const trimmed = text.trim();
   if (!trimmed) return { allowed: false, reason: 'Empty message' };
+  if (/(.)\1{11,}/.test(trimmed)) {
+    return { allowed: false, reason: 'Repeated character spam blocked' };
+  }
 
   for (const pattern of BLOCKLIST_PATTERNS) {
     if (pattern.test(trimmed)) {
@@ -2418,14 +2843,21 @@ export async function moderateChatText(
       `Message: ${JSON.stringify(trimmed)}`,
       { json: true, maxTokens: 80, timeoutMs: 3000 }
     );
-    if (raw) {
-      try {
-        const parsed = JSON.parse(raw) as { allowed?: boolean; reason?: string };
-        if (parsed.allowed === false) {
-          return { allowed: false, reason: parsed.reason ?? 'Blocked by AI moderation' };
-        }
-      } catch {
-        // Ignore unparseable LLM response when local blocklist passed
+    if (!raw) {
+      if (failMode === 'strict') {
+        return { allowed: false, reason: 'Moderation service temporarily unavailable', unavailable: true };
+      }
+      // Explicit local-fallback policy: deterministic blocklist remains enforced when LLM times out
+      return { allowed: true };
+    }
+    try {
+      const parsed = JSON.parse(raw) as { allowed?: boolean; reason?: string };
+      if (parsed.allowed === false) {
+        return { allowed: false, reason: parsed.reason ?? 'Blocked by AI moderation' };
+      }
+    } catch {
+      if (failMode === 'strict') {
+        return { allowed: false, reason: 'Moderation validation error', unavailable: true };
       }
     }
   }
@@ -2643,11 +3075,12 @@ Create `apps/server/src/routes/chat.ts`:
 import { Router } from 'express';
 import type { Pool } from 'pg';
 import { z } from 'zod';
+import { asyncHandler } from '../middleware/asyncHandler.js';
 import { requireAuth } from '../middleware/auth.js';
 import type { EventBus } from '../realtime/eventBus.js';
 import type { AIClient } from '../services/aiClient.js';
 import { listChatMessages, postChatMessage } from '../services/chatService.js';
-import { moderateChatText } from '../services/moderationService.js';
+import { moderateChatText, type ModerationFailMode } from '../services/moderationService.js';
 import type { RateLimiter } from '../services/rateLimitService.js';
 
 const chatSchema = z.object({
@@ -2659,43 +3092,51 @@ export function createChatRouter(
   bus: EventBus,
   rateLimiter: RateLimiter,
   jwtSecret: string,
-  ai?: AIClient
+  ai?: AIClient,
+  moderationFailMode: ModerationFailMode = 'local-fallback'
 ): Router {
   const router = Router();
 
-  router.get('/:id/chat', async (req, res) => {
-    const messages = await listChatMessages(pool, req.params.id, 50);
-    res.json({ messages });
-  });
+  router.get(
+    '/:id/chat',
+    asyncHandler(async (req, res) => {
+      const messages = await listChatMessages(pool, req.params.id, 50);
+      res.json({ messages });
+    })
+  );
 
-  router.post('/:id/chat', requireAuth(jwtSecret), async (req, res) => {
-    const parsed = chatSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid chat message' });
-      return;
-    }
+  router.post(
+    '/:id/chat',
+    requireAuth(jwtSecret),
+    asyncHandler(async (req, res) => {
+      const parsed = chatSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid chat message' });
+        return;
+      }
 
-    const matchCheck = await pool.query(`SELECT 1 FROM matches WHERE id = $1`, [req.params.id]);
-    if (matchCheck.rows.length === 0) {
-      res.status(404).json({ error: 'Match not found' });
-      return;
-    }
+      const matchCheck = await pool.query(`SELECT 1 FROM matches WHERE id = $1`, [req.params.id]);
+      if (matchCheck.rows.length === 0) {
+        res.status(404).json({ error: 'Match not found' });
+        return;
+      }
 
-    const mod = await moderateChatText(parsed.data.text, ai);
-    if (!mod.allowed) {
-      res.status(422).json({ error: mod.reason ?? 'Message blocked by moderation' });
-      return;
-    }
+      const mod = await moderateChatText(parsed.data.text, ai, moderationFailMode);
+      if (!mod.allowed) {
+        res.status(mod.unavailable ? 503 : 422).json({ error: mod.reason ?? 'Message blocked by moderation' });
+        return;
+      }
 
-    const allowed = await rateLimiter.allow(`ratelimit:chat:${req.params.id}:${req.user!.id}`, 5, 10_000);
-    if (!allowed) {
-      res.status(429).json({ error: 'Rate limit exceeded: max 5 messages per 10 seconds' });
-      return;
-    }
+      const allowed = await rateLimiter.allow(`ratelimit:chat:${req.params.id}:${req.user!.id}`, 5, 10_000);
+      if (!allowed) {
+        res.status(429).json({ error: 'Rate limit exceeded: max 5 messages per 10 seconds' });
+        return;
+      }
 
-    const message = await postChatMessage(pool, bus, req.params.id, req.user!.id, req.user!.name, parsed.data.text);
-    res.status(201).json({ message });
-  });
+      const message = await postChatMessage(pool, bus, req.params.id, req.user!.id, req.user!.name, parsed.data.text);
+      res.status(201).json({ message });
+    })
+  );
 
   return router;
 }
@@ -2995,6 +3436,25 @@ describe('Ask the match grounding & refusal', () => {
     expect(refuseRes.status).toBe(200);
     expect(refuseRes.body.answer.toLowerCase()).toMatch(/not available|cannot answer|recorded match data/);
   });
+
+  it('rejects hallucinated LLM numbers not present in verified match snapshot', async () => {
+    const hallucinatingAi = {
+      async generateText() {
+        return 'R. Sharma has scored 142 runs off 55 balls at a strike rate of 258.18.';
+      },
+    };
+    const guardedApp = createApp({
+      pool,
+      bus,
+      jwtSecret: SECRET,
+      extraRouters: (a) => a.use('/api/matches', createAskRouter(pool, hallucinatingAi)),
+    });
+    const res = await request(guardedApp).post('/api/matches/demo/ask').send({ question: 'Who is the top scorer?' });
+    expect(res.status).toBe(200);
+    // Must fall back to verified DB stats (8 runs), never return invented 142
+    expect(res.body.answer).toContain('8');
+    expect(res.body.answer).not.toContain('142');
+  });
 });
 ```
 
@@ -3066,6 +3526,22 @@ function deterministicAnswer(
   return 'I cannot answer that reliably from the recorded match data. Try asking about the current score, overs, run rate, top scorer, or leading bowler.';
 }
 
+function isGroundedAnswer(
+  reply: string,
+  snapshot: NonNullable<Awaited<ReturnType<typeof buildMatchSnapshot>>>
+): boolean {
+  const snapshotJson = JSON.stringify(snapshot);
+  const allowedNumbers = new Set(snapshotJson.match(/\d+(?:\.\d+)?/g) ?? []);
+  // Allow common structural cricket numbers (1, 2, 4, 6) only if needed, otherwise check every cited number
+  const citedNumbers = reply.match(/\b\d+(?:\.\d+)?\b/g) ?? [];
+  for (const num of citedNumbers) {
+    if (!allowedNumbers.has(num) && !['1', '2', '4', '6'].includes(num)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function answerMatchQuestion(
   pool: Pool,
   matchId: string,
@@ -3091,7 +3567,7 @@ export async function answerMatchQuestion(
       `MATCH_DATA:\n${JSON.stringify(snapshot)}\n\nQUESTION: ${question}`,
       { maxTokens: 160, timeoutMs: 5000 }
     );
-    if (llmReply) {
+    if (llmReply && isGroundedAnswer(llmReply, snapshot)) {
       return { answer: llmReply, grounded: true };
     }
   }
@@ -3105,6 +3581,7 @@ Create `apps/server/src/routes/ask.ts`:
 import { Router } from 'express';
 import type { Pool } from 'pg';
 import { z } from 'zod';
+import { asyncHandler } from '../middleware/asyncHandler.js';
 import type { AIClient } from '../services/aiClient.js';
 import { answerMatchQuestion } from '../services/askService.js';
 
@@ -3115,15 +3592,18 @@ const askSchema = z.object({
 export function createAskRouter(pool: Pool, ai?: AIClient): Router {
   const router = Router();
 
-  router.post('/:id/ask', async (req, res) => {
-    const parsed = askSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid question payload' });
-      return;
-    }
-    const result = await answerMatchQuestion(pool, req.params.id, parsed.data.question, ai);
-    res.json(result);
-  });
+  router.post(
+    '/:id/ask',
+    asyncHandler(async (req, res) => {
+      const parsed = askSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid question payload' });
+        return;
+      }
+      const result = await answerMatchQuestion(pool, req.params.id, parsed.data.question, ai);
+      res.json(result);
+    })
+  );
 
   return router;
 }
@@ -3310,6 +3790,7 @@ Create `apps/server/src/routes/push.ts`:
 import { Router } from 'express';
 import type { Pool } from 'pg';
 import { z } from 'zod';
+import { asyncHandler } from '../middleware/asyncHandler.js';
 import { optionalAuth } from '../middleware/auth.js';
 import { savePushSubscription } from '../services/pushService.js';
 
@@ -3325,15 +3806,19 @@ export function createPushRouter(pool: Pool, publicKey: string, jwtSecret: strin
     res.json({ publicKey });
   });
 
-  router.post('/subscribe', optionalAuth(jwtSecret), async (req, res) => {
-    const parsed = subSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid push subscription' });
-      return;
-    }
-    await savePushSubscription(pool, parsed.data, req.user?.id);
-    res.status(201).json({ ok: true });
-  });
+  router.post(
+    '/subscribe',
+    optionalAuth(jwtSecret),
+    asyncHandler(async (req, res) => {
+      const parsed = subSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid push subscription' });
+        return;
+      }
+      await savePushSubscription(pool, parsed.data, req.user?.id);
+      res.status(201).json({ ok: true });
+    })
+  );
 
   return router;
 }
@@ -3462,7 +3947,10 @@ async function main() {
     },
     extraRouters: (expressApp) => {
       expressApp.use('/api/matches', createPredictionsRouter(pool, cfg.jwtSecret));
-      expressApp.use('/api/matches', createChatRouter(pool, bus, rateLimiter, cfg.jwtSecret, ai));
+      expressApp.use(
+        '/api/matches',
+        createChatRouter(pool, bus, rateLimiter, cfg.jwtSecret, ai, cfg.moderationFailMode)
+      );
       expressApp.use('/api/matches', createAskRouter(pool, ai));
       expressApp.use('/api/push', createPushRouter(pool, cfg.vapidPublicKey, cfg.jwtSecret));
     },
@@ -3767,6 +4255,8 @@ export class ApiError extends Error {
 
 const CACHE_KEY = 'krikbuzz:offline:match_snapshot:v1';
 
+export const OFFLINE_STALE_MS = 15 * 60 * 1000;
+
 export function saveCachedMatchSnapshot(match: MatchDTO, balls: Ball[]) {
   try {
     localStorage.setItem(CACHE_KEY, JSON.stringify({ match, balls: balls.slice(-60), savedAt: Date.now() }));
@@ -3775,10 +4265,12 @@ export function saveCachedMatchSnapshot(match: MatchDTO, balls: Ball[]) {
   }
 }
 
-export function loadCachedMatchSnapshot(): { match: MatchDTO; balls: Ball[]; savedAt: number } | null {
+export function loadCachedMatchSnapshot(): { match: MatchDTO; balls: Ball[]; savedAt: number; isStale: boolean } | null {
   try {
     const raw = localStorage.getItem(CACHE_KEY);
-    return raw ? JSON.parse(raw) : null;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { match: MatchDTO; balls: Ball[]; savedAt: number };
+    return { ...parsed, isStale: Date.now() - parsed.savedAt > OFFLINE_STALE_MS };
   } catch {
     return null;
   }
@@ -3792,7 +4284,7 @@ async function requestJson<T>(path: string, init: RequestInit = {}, token?: stri
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
   }
-  const res = await fetch(path, { ...init, headers });
+  const res = await fetch(path, { ...init, headers, credentials: 'include' });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new ApiError(res.status, data.error ?? `Request failed (${res.status})`);
@@ -3811,10 +4303,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     }),
+  logout: () => requestJson<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  me: () => requestJson<{ user: User }>('/api/auth/me'),
   getMatches: () => requestJson<{ matches: MatchDTO[] }>('/api/matches'),
   getBalls: (matchId: string, since = 0) =>
     requestJson<{ balls: Ball[] }>(`/api/matches/${matchId}/balls?since=${since}`),
-  placePrediction: (matchId: string, innings: number, over: number, bucket: '0-5' | '6-10' | '11+', token: string) =>
+  placePrediction: (matchId: string, innings: number, over: number, bucket: '0-5' | '6-10' | '11+', token?: string | null) =>
     requestJson<{ prediction: unknown }>(
       `/api/matches/${matchId}/predictions`,
       { method: 'POST', body: JSON.stringify({ innings, over, bucket }) },
@@ -3824,7 +4318,7 @@ export const api = {
     requestJson<{ leaderboard: LeaderboardEntry[] }>(`/api/matches/${matchId}/leaderboard`),
   getChat: (matchId: string) =>
     requestJson<{ messages: ChatMessage[] }>(`/api/matches/${matchId}/chat`),
-  postChat: (matchId: string, text: string, token: string) =>
+  postChat: (matchId: string, text: string, token?: string | null) =>
     requestJson<{ message: ChatMessage }>(
       `/api/matches/${matchId}/chat`,
       { method: 'POST', body: JSON.stringify({ text }) },
@@ -3835,7 +4329,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ question }),
     }),
-  simulateBall: (matchId: string, token: string, body: Record<string, unknown> = {}) =>
+  simulateBall: (matchId: string, token?: string | null, body: Record<string, unknown> = {}) =>
     requestJson<{ ball: Ball }>(`/api/matches/${matchId}/simulate`, { method: 'POST', body: JSON.stringify(body) }, token),
   getVapidKey: () => requestJson<{ publicKey: string }>('/api/push/public-key'),
   subscribePush: (subscription: PushSubscriptionJSON, token?: string | null) =>
@@ -3897,10 +4391,25 @@ export function useMatchSocket(matchId: string) {
   const [chat, setChat] = useState<ChatMessage[]>([]);
   const [inningsSummary, setInningsSummary] = useState<{ innings: number; highlights: string[] } | null>(null);
   const [connectionState, setConnectionState] = useState<ConnectionState>('connecting');
-  const [isOfflineCache, setIsOfflineCache] = useState(false);
+  const [offlineMeta, setOfflineMeta] = useState<{ savedAt: number; isStale: boolean } | null>(null);
 
   const lastSeqRef = useRef(0);
   const activeCycleRef = useRef<number | null>(null);
+  const gapFetchInFlightRef = useRef(false);
+
+  const mergeBallsSorted = useCallback((existing: Ball[], incoming: Ball[]) => {
+    const map = new Map<number, Ball>();
+    for (const b of existing) map.set(b.seq, b);
+    for (const b of incoming) map.set(b.seq, b);
+    const all = Array.from(map.values()).sort((a, b) => a.seq - b.seq);
+    const latestCycle = all[all.length - 1]?.cycle ?? activeCycleRef.current;
+    activeCycleRef.current = latestCycle;
+    const filtered = latestCycle !== null ? all.filter((b) => b.cycle === latestCycle) : all;
+    if (all.length > 0) {
+      lastSeqRef.current = Math.max(lastSeqRef.current, all[all.length - 1].seq);
+    }
+    return filtered;
+  }, []);
 
   const refreshSnapshots = useCallback(async () => {
     try {
@@ -3916,17 +4425,40 @@ export function useMatchSocket(matchId: string) {
       }
       setLeaderboard(lbRes.leaderboard);
       setChat(chRes.messages);
-      setIsOfflineCache(false);
+      setOfflineMeta(null);
     } catch {
       const cached = loadCachedMatchSnapshot();
       if (cached && cached.match.id === matchId) {
         setMatch(cached.match);
         setBalls(cached.balls);
-        setIsOfflineCache(true);
+        setOfflineMeta({ savedAt: cached.savedAt, isStale: cached.isStale });
         setConnectionState('offline');
       }
     }
   }, [matchId]);
+
+  const recoverSequenceGap = useCallback(
+    async (fromSeq: number) => {
+      if (gapFetchInFlightRef.current) return;
+      gapFetchInFlightRef.current = true;
+      try {
+        const [{ balls: missed }, matchesRes] = await Promise.all([
+          api.getBalls(matchId, fromSeq),
+          api.getMatches(),
+        ]);
+        if (missed.length > 0) {
+          setBalls((prev) => mergeBallsSorted(prev, missed));
+        }
+        const m = matchesRes.matches.find((x) => x.id === matchId);
+        if (m) setMatch(m);
+      } catch {
+        // Will retry on next reconnect
+      } finally {
+        gapFetchInFlightRef.current = false;
+      }
+    },
+    [matchId, mergeBallsSorted]
+  );
 
   useEffect(() => {
     let closed = false;
@@ -3952,7 +4484,7 @@ export function useMatchSocket(matchId: string) {
       ws.onopen = () => {
         attempt = 0;
         setConnectionState('live');
-        setIsOfflineCache(false);
+        setOfflineMeta(null);
       };
 
       ws.onmessage = (ev) => {
@@ -3960,16 +4492,16 @@ export function useMatchSocket(matchId: string) {
         if (msg.type === 'ball') {
           const ball = msg as Ball & { type: string; scorecard?: MatchDTO['scorecard'] };
           if (ball.seq <= lastSeqRef.current) return;
-          lastSeqRef.current = ball.seq;
 
-          setBalls((prev) => {
-            const base =
-              activeCycleRef.current !== null && ball.cycle !== activeCycleRef.current
-                ? []
-                : prev;
-            activeCycleRef.current = ball.cycle;
-            return [...base, ball];
-          });
+          // Detect sequence gap caused by transient Redis Pub/Sub loss and recover via HTTP
+          if (lastSeqRef.current > 0 && ball.seq > lastSeqRef.current + 1) {
+            const gapStart = lastSeqRef.current;
+            setBalls((prev) => mergeBallsSorted(prev, [ball]));
+            void recoverSequenceGap(gapStart);
+          } else {
+            lastSeqRef.current = ball.seq;
+            setBalls((prev) => mergeBallsSorted(prev, [ball]));
+          }
 
           if (ball.scorecard) {
             const sc = ball.scorecard;
@@ -4015,15 +4547,25 @@ export function useMatchSocket(matchId: string) {
       if (retryTimer) clearTimeout(retryTimer);
       ws?.close();
     };
-  }, [matchId, refreshSnapshots]);
+  }, [matchId, mergeBallsSorted, recoverSequenceGap, refreshSnapshots]);
 
   useEffect(() => {
-    if (match && !isOfflineCache) {
+    if (match && offlineMeta === null) {
       saveCachedMatchSnapshot(match, balls);
     }
-  }, [match, balls, isOfflineCache]);
+  }, [match, balls, offlineMeta]);
 
-  return { match, balls, leaderboard, chat, inningsSummary, connectionState, isOfflineCache, reload: refreshSnapshots };
+  return {
+    match,
+    balls,
+    leaderboard,
+    chat,
+    inningsSummary,
+    connectionState,
+    offlineMeta,
+    isOfflineCache: offlineMeta !== null,
+    reload: refreshSnapshots,
+  };
 }
 ```
 
@@ -4054,11 +4596,11 @@ import type { MatchDTO } from '../types';
 export function ScoreboardHeader({
   match,
   connectionState,
-  isOfflineCache,
+  offlineMeta,
 }: {
   match: MatchDTO | null;
   connectionState: ConnectionState;
-  isOfflineCache: boolean;
+  offlineMeta: { savedAt: number; isStale: boolean } | null;
 }) {
   if (!match) {
     return (
@@ -4072,6 +4614,7 @@ export function ScoreboardHeader({
   const sc = match.scorecard;
   const activeInn = sc.currentInnings === 2 ? sc.innings2 : sc.innings1;
   const battingTeam = sc.currentInnings === 2 ? match.teamB : match.teamA;
+  const minsAgo = offlineMeta ? Math.max(1, Math.round((Date.now() - offlineMeta.savedAt) / 60000)) : 0;
 
   return (
     <header className="sticky top-0 z-20 rounded-2xl border border-emerald-500/20 bg-[#0d1724]/95 backdrop-blur p-4 shadow-lg">
@@ -4090,7 +4633,9 @@ export function ScoreboardHeader({
           }`}
         >
           {connectionState === 'offline' ? <WifiOff className="h-3.5 w-3.5" /> : <Radio className="h-3.5 w-3.5" />}
-          {isOfflineCache ? 'Offline Snapshot' : connectionState.toUpperCase()}
+          {offlineMeta
+            ? `${offlineMeta.isStale ? 'Stale ' : ''}Offline Cache (${minsAgo}m ago)`
+            : connectionState.toUpperCase()}
         </span>
       </div>
 
@@ -4444,7 +4989,7 @@ export function PredictionsTab({
   const canPredict = nextOver <= oversLimit;
 
   const submit = async (bucket: '0-5' | '6-10' | '11+') => {
-    if (!token || !user) {
+    if (!user) {
       onRequireAuth();
       return;
     }
@@ -4560,7 +5105,7 @@ export function ChatTab({
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!token || !user) {
+    if (!user) {
       onRequireAuth();
       return;
     }
@@ -4860,7 +5405,7 @@ export default defineConfig({
 
 Create `apps/web/src/App.tsx`:
 ```tsx
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Bell, LogIn, LogOut } from 'lucide-react';
 import { api } from './api/client';
 import { AskTab } from './components/AskTab';
@@ -4884,28 +5429,38 @@ const TABS: Array<{ id: TabId; label: string }> = [
 
 export function App() {
   const matchId = 'demo';
-  const { match, balls, leaderboard, chat, inningsSummary, connectionState, isOfflineCache } = useMatchSocket(matchId);
+  const { match, balls, leaderboard, chat, inningsSummary, connectionState, offlineMeta } = useMatchSocket(matchId);
   const [activeTab, setActiveTab] = useState<TabId>('feed');
   const [showAuth, setShowAuth] = useState(false);
   const [pushState, setPushState] = useState<string>('');
-  const [token, setToken] = useState<string | null>(() => localStorage.getItem('krikbuzz:token'));
+  // JWT lives in HttpOnly cookie (XSS-safe); sessionStorage holds non-sensitive UI profile only
+  const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(() => {
-    const raw = localStorage.getItem('krikbuzz:user');
+    const raw = sessionStorage.getItem('krikbuzz:user');
     return raw ? JSON.parse(raw) : null;
   });
 
+  useEffect(() => {
+    void api
+      .me()
+      .then((res) => {
+        setUser(res.user);
+        sessionStorage.setItem('krikbuzz:user', JSON.stringify(res.user));
+      })
+      .catch(() => {});
+  }, []);
+
   const handleAuth = (newToken: string, newUser: User) => {
-    localStorage.setItem('krikbuzz:token', newToken);
-    localStorage.setItem('krikbuzz:user', JSON.stringify(newUser));
+    sessionStorage.setItem('krikbuzz:user', JSON.stringify(newUser));
     setToken(newToken);
     setUser(newUser);
   };
 
   const logout = () => {
-    localStorage.removeItem('krikbuzz:token');
-    localStorage.removeItem('krikbuzz:user');
+    sessionStorage.removeItem('krikbuzz:user');
     setToken(null);
     setUser(null);
+    void api.logout().catch(() => {});
   };
 
   const enableWicketAlerts = async () => {
@@ -4979,28 +5534,28 @@ export function App() {
         </div>
       </nav>
 
-      <ScoreboardHeader match={match} connectionState={connectionState} isOfflineCache={isOfflineCache} />
+      <ScoreboardHeader match={match} connectionState={connectionState} offlineMeta={offlineMeta} />
 
-      {user?.role === 'admin' && token && (
+      {user?.role === 'admin' && (
         <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
           <span className="font-bold text-amber-300 mr-auto">Admin Controls:</span>
           <button
             type="button"
-            onClick={() => void api.simulateBall(matchId, token, {})}
+            onClick={() => void api.simulateBall(matchId, token ?? '', {})}
             className="rounded-lg bg-slate-800 px-2.5 py-1 font-semibold text-slate-100 hover:bg-slate-700"
           >
             Simulate Ball
           </button>
           <button
             type="button"
-            onClick={() => void api.simulateBall(matchId, token, { runs: 6 })}
+            onClick={() => void api.simulateBall(matchId, token ?? '', { runs: 6 })}
             className="rounded-lg bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-500"
           >
             Simulate 6
           </button>
           <button
             type="button"
-            onClick={() => void api.simulateBall(matchId, token, { isWicket: true, wicketKind: 'bowled' })}
+            onClick={() => void api.simulateBall(matchId, token ?? '', { isWicket: true, wicketKind: 'bowled' })}
             className="rounded-lg bg-rose-600 px-2.5 py-1 font-semibold text-white hover:bg-rose-500"
           >
             Simulate Wicket
@@ -5081,7 +5636,7 @@ git commit -m "feat(web): wire App tabs, offline PWA scorecard (B1), and wicket 
 ```js
 import ws from 'k6/ws';
 import http from 'k6/http';
-import { check } from 'k6';
+import { check, sleep } from 'k6';
 import { Trend, Counter } from 'k6/metrics';
 
 const BASE_HTTP = __ENV.BASE_HTTP || 'http://localhost:4000';
@@ -5089,39 +5644,87 @@ const BASE_WS = __ENV.BASE_WS || 'ws://localhost:4000';
 
 const fanoutTrend = new Trend('ball_fanout_ms');
 const seqGaps = new Counter('seq_gaps');
+const reconnectMissedRecovered = new Counter('reconnect_recovered');
 
 export const options = {
   vus: 50,
-  duration: '20s',
+  duration: '25s',
   thresholds: {
     ball_fanout_ms: ['p(95)<1000'],
     seq_gaps: ['count==0'],
   },
 };
 
-export default function () {
+export function setup() {
+  const loginRes = http.post(
+    `${BASE_HTTP}/api/auth/login`,
+    JSON.stringify({
+      email: 'admin@krikbuzz.local',
+      password: __ENV.SEED_ADMIN_PASSWORD || 'AdminPass123!',
+    }),
+    { headers: { 'Content-Type': 'application/json' } }
+  );
+  return { adminToken: loginRes.json('token') };
+}
+
+export default function (data) {
   const health = http.get(`${BASE_HTTP}/api/health`);
   check(health, { 'health 200': (r) => r.status === 200 });
 
   let lastSeq = 0;
+  let pendingTrigger = null; // { seq, sentAt } measured on exact same k6 runner clock
+
   const res = ws.connect(`${BASE_WS}/ws?matchId=demo&since=0`, {}, function (socket) {
-    socket.on('message', (data) => {
-      const msg = JSON.parse(data);
+    socket.on('open', () => {
+      if (__VU === 1 && data.adminToken) {
+        // Measure true end-to-end emit->WS delivery latency without cross-host clock skew
+        socket.setInterval(() => {
+          const sentAt = Date.now();
+          const simRes = http.post(
+            `${BASE_HTTP}/api/matches/demo/simulate`,
+            JSON.stringify({ runs: 1 }),
+            { headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${data.adminToken}` } }
+          );
+          if (simRes.status === 201) {
+            pendingTrigger = { seq: simRes.json('ball.seq'), sentAt };
+          }
+        }, 2500);
+      }
+    });
+
+    socket.on('message', (raw) => {
+      const msg = JSON.parse(raw);
       if (msg.type === 'ball') {
         if (lastSeq > 0 && msg.seq !== lastSeq + 1) {
           seqGaps.add(1);
         }
         lastSeq = msg.seq;
-        if (msg.created_at) {
-          const latency = Date.now() - new Date(msg.created_at).getTime();
-          if (latency >= 0 && latency < 60000) fanoutTrend.add(latency);
+        if (pendingTrigger && msg.seq === pendingTrigger.seq) {
+          fanoutTrend.add(Date.now() - pendingTrigger.sentAt);
+          pendingTrigger = null;
         }
       }
     });
-    socket.setTimeout(() => socket.close(), 15000);
+    socket.setTimeout(() => socket.close(), 12000);
   });
 
   check(res, { 'ws connected 101': (r) => r && r.status === 101 });
+
+  // Reconnect replay verification with since=<lastSeq>
+  if (lastSeq > 0) {
+    sleep(3);
+    const reconn = ws.connect(`${BASE_WS}/ws?matchId=demo&since=${lastSeq}`, {}, (socket) => {
+      socket.on('message', (raw) => {
+        const msg = JSON.parse(raw);
+        if (msg.type === 'ball' && msg.seq > lastSeq) {
+          reconnectMissedRecovered.add(1);
+          lastSeq = msg.seq;
+        }
+      });
+      socket.setTimeout(() => socket.close(), 4000);
+    });
+    check(reconn, { 'ws reconnect 101': (r) => r && r.status === 101 });
+  }
 }
 ```
 
@@ -5256,7 +5859,10 @@ services:
       INSTANCE_ID: api-1
       DATABASE_URL: postgres://${POSTGRES_USER:-krikbuzz}:${POSTGRES_PASSWORD:-krikbuzz}@postgres:5432/${POSTGRES_DB:-krikbuzz}
       REDIS_URL: redis://redis:6379
-      JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-key}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set (>=32 chars)}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:?SEED_ADMIN_PASSWORD must be set (>=12 chars)}
+      SEED_FAN_PASSWORD: ${SEED_FAN_PASSWORD:?SEED_FAN_PASSWORD must be set (>=12 chars)}
+      MODERATION_FAIL_MODE: ${MODERATION_FAIL_MODE:-local-fallback}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       LLM_FALLBACK_URL: ${LLM_FALLBACK_URL:-}
       LLM_FALLBACK_KEY: ${LLM_FALLBACK_KEY:-}
@@ -5277,7 +5883,10 @@ services:
       INSTANCE_ID: api-2
       DATABASE_URL: postgres://${POSTGRES_USER:-krikbuzz}:${POSTGRES_PASSWORD:-krikbuzz}@postgres:5432/${POSTGRES_DB:-krikbuzz}
       REDIS_URL: redis://redis:6379
-      JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-key}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set (>=32 chars)}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:?SEED_ADMIN_PASSWORD must be set (>=12 chars)}
+      SEED_FAN_PASSWORD: ${SEED_FAN_PASSWORD:?SEED_FAN_PASSWORD must be set (>=12 chars)}
+      MODERATION_FAIL_MODE: ${MODERATION_FAIL_MODE:-local-fallback}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       LLM_FALLBACK_URL: ${LLM_FALLBACK_URL:-}
       LLM_FALLBACK_KEY: ${LLM_FALLBACK_KEY:-}
@@ -5297,7 +5906,9 @@ services:
       NODE_ENV: production
       DATABASE_URL: postgres://${POSTGRES_USER:-krikbuzz}:${POSTGRES_PASSWORD:-krikbuzz}@postgres:5432/${POSTGRES_DB:-krikbuzz}
       REDIS_URL: redis://redis:6379
-      JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-key}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set (>=32 chars)}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:?SEED_ADMIN_PASSWORD must be set (>=12 chars)}
+      SEED_FAN_PASSWORD: ${SEED_FAN_PASSWORD:?SEED_FAN_PASSWORD must be set (>=12 chars)}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       LLM_FALLBACK_URL: ${LLM_FALLBACK_URL:-}
       LLM_FALLBACK_KEY: ${LLM_FALLBACK_KEY:-}
@@ -5348,10 +5959,15 @@ git commit -m "deploy: add production Dockerfile, Caddyfile, and 2-instance Comp
 
 - [ ] **Step 1: Write `README.md`** (setup, `.env.example` explanation, test logins `admin@krikbuzz.local` / `fan@krikbuzz.local`, feature checklist M1–M7 + G1–G2 + B1–B3, k6 instructions, Oracle VM VCN + `iptables` checklist, AI usage log).
 - [ ] **Step 2: Write `ARCHITECTURE.md`** (Mermaid system diagram, PostgreSQL data model, zero-gap WS replay flow, AI grounding guarantees, 100,000-fan bottleneck analysis & mitigation trade-offs).
-- [ ] **Step 3: Run full test suite + build + k6 smoke check**
+- [ ] **Step 3: Run full test suite + build + clean-room production Compose smoke test**
 
-Run: `npm test && npm run build`
-Expected: All unit & contract tests PASS, server & web builds succeed cleanly.
+Run:
+```bash
+npm test && npm run build
+docker compose down -v && docker compose up -d --build
+```
+Verify `/api/health`, `POST /api/auth/login` with production `SEED_ADMIN_PASSWORD`, WS `/ws?matchId=demo&since=0` across Caddy (`api-1` + `api-2`), and `k6 run tests/k6/ws-50-sla.js`.
+Expected: All unit & contract tests PASS, server & web builds succeed, clean-room production stack healthy with zero migration race errors.
 
 - [ ] **Step 4: Commit docs**
 
