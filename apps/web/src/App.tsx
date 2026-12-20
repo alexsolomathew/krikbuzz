@@ -1,0 +1,214 @@
+import { useEffect, useRef, useState } from 'react';
+import { Bell, LogIn, LogOut } from 'lucide-react';
+import { api } from './api/client';
+import { AskTab } from './components/AskTab';
+import { AuthModal } from './components/AuthModal';
+import { ChatTab } from './components/ChatTab';
+import { LiveFeedTab } from './components/LiveFeedTab';
+import { PredictionsTab } from './components/PredictionsTab';
+import { ScoreboardHeader } from './components/ScoreboardHeader';
+import { ScorecardTab } from './components/ScorecardTab';
+import { useMatchSocket } from './hooks/useMatchSocket';
+import type { User } from './types';
+
+type TabId = 'feed' | 'scorecard' | 'predict' | 'chat' | 'ask';
+const TABS: Array<{ id: TabId; label: string }> = [
+  { id: 'feed', label: 'Live' },
+  { id: 'scorecard', label: 'Scorecard' },
+  { id: 'predict', label: 'Predict' },
+  { id: 'chat', label: 'Chat' },
+  { id: 'ask', label: 'Ask AI' },
+];
+
+export function App() {
+  const matchId = 'demo';
+  const { match, balls, leaderboard, chat, inningsSummary, connectionState, offlineMeta } = useMatchSocket(matchId);
+  const [activeTab, setActiveTab] = useState<TabId>('feed');
+  const [showAuth, setShowAuth] = useState(false);
+  const [pushState, setPushState] = useState<string>('');
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  // JWT lives in HttpOnly cookie (XSS-safe); sessionStorage holds non-sensitive UI profile only
+  const [token, setToken] = useState<string | null>(null);
+  const [user, setUser] = useState<User | null>(() => {
+    try {
+      const raw = sessionStorage.getItem('krikbuzz:user');
+      return raw ? (JSON.parse(raw) as User) : null;
+    } catch {
+      return null;
+    }
+  });
+
+  useEffect(() => {
+    void api
+      .me()
+      .then((res) => {
+        setUser(res.user);
+        sessionStorage.setItem('krikbuzz:user', JSON.stringify(res.user));
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleAuth = (newToken: string, newUser: User) => {
+    sessionStorage.setItem('krikbuzz:user', JSON.stringify(newUser));
+    setToken(newToken);
+    setUser(newUser);
+  };
+
+  const logout = () => {
+    sessionStorage.removeItem('krikbuzz:user');
+    setToken(null);
+    setUser(null);
+    void api.logout().catch(() => {});
+  };
+
+  const enableWicketAlerts = async () => {
+    try {
+      if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+        setPushState('Push unsupported');
+        return;
+      }
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') {
+        setPushState('Denied');
+        return;
+      }
+      const { publicKey } = await api.getVapidKey();
+      if (!publicKey) {
+        setPushState('VAPID not configured');
+        return;
+      }
+      const padding = '='.repeat((4 - (publicKey.length % 4)) % 4);
+      const base64 = (publicKey + padding).replace(/-/g, '+').replace(/_/g, '/');
+      const rawData = window.atob(base64);
+      const applicationServerKey = new Uint8Array([...rawData].map((c) => c.charCodeAt(0)));
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
+      await api.subscribePush(sub.toJSON(), token);
+      setPushState('Alerts On');
+    } catch {
+      setPushState('Failed');
+    }
+  };
+
+  const onTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % TABS.length;
+    if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + TABS.length) % TABS.length;
+    if (nextIdx !== null) {
+      e.preventDefault();
+      setActiveTab(TABS[nextIdx].id);
+      tabRefs.current[nextIdx]?.focus();
+    }
+  };
+
+  return (
+    <div className="mx-auto min-h-screen max-w-4xl px-3 pb-24 pt-3 sm:px-6">
+      <nav className="mb-3 flex items-center justify-between">
+        <span className="text-base font-black tracking-tight text-white">
+          KRIKBUZZ <span className="text-emerald-400">LIVE</span>
+        </span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void enableWicketAlerts()}
+            className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 hover:border-emerald-500/40"
+          >
+            <Bell className="h-3.5 w-3.5 text-emerald-400" />
+            {pushState || 'Wicket Alerts'}
+          </button>
+          {user ? (
+            <button
+              type="button"
+              onClick={logout}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200"
+            >
+              <span>{user.name}</span>
+              <LogOut className="h-3.5 w-3.5" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setShowAuth(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950"
+            >
+              <LogIn className="h-3.5 w-3.5" />
+              Sign In
+            </button>
+          )}
+        </div>
+      </nav>
+
+      <ScoreboardHeader match={match} connectionState={connectionState} offlineMeta={offlineMeta} />
+
+      {user?.role === 'admin' && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
+          <span className="font-bold text-amber-300 mr-auto">Admin Controls:</span>
+          <button
+            type="button"
+            onClick={() => void api.simulateBall(matchId, token ?? '', {})}
+            className="rounded-lg bg-slate-800 px-2.5 py-1 font-semibold text-slate-100 hover:bg-slate-700"
+          >
+            Simulate Ball
+          </button>
+          <button
+            type="button"
+            onClick={() => void api.simulateBall(matchId, token ?? '', { runs: 6 })}
+            className="rounded-lg bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-500"
+          >
+            Simulate 6
+          </button>
+          <button
+            type="button"
+            onClick={() => void api.simulateBall(matchId, token ?? '', { isWicket: true, wicketKind: 'bowled' })}
+            className="rounded-lg bg-rose-600 px-2.5 py-1 font-semibold text-white hover:bg-rose-500"
+          >
+            Simulate Wicket
+          </button>
+        </div>
+      )}
+
+      <div role="tablist" aria-label="Match sections" className="mt-4 grid grid-cols-5 gap-1 rounded-xl bg-slate-900 p-1">
+        {TABS.map((t, idx) => (
+          <button
+            key={t.id}
+            id={`tab-${t.id}`}
+            ref={(el) => {
+              tabRefs.current[idx] = el;
+            }}
+            role="tab"
+            type="button"
+            tabIndex={activeTab === t.id ? 0 : -1}
+            aria-selected={activeTab === t.id}
+            aria-controls={`panel-${t.id}`}
+            onClick={() => setActiveTab(t.id)}
+            onKeyDown={(e) => onTabKeyDown(e, idx)}
+            className={`rounded-lg py-2 text-xs font-bold transition ${
+              activeTab === t.id ? 'bg-emerald-500 text-slate-950' : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      <main
+        id={`panel-${activeTab}`}
+        role="tabpanel"
+        aria-labelledby={`tab-${activeTab}`}
+        className="mt-4"
+      >
+        {activeTab === 'feed' && <LiveFeedTab balls={balls} inningsSummary={inningsSummary} />}
+        {activeTab === 'scorecard' && <ScorecardTab match={match} />}
+        {activeTab === 'predict' && (
+          <PredictionsTab match={match} leaderboard={leaderboard} token={token} user={user} onRequireAuth={() => setShowAuth(true)} />
+        )}
+        {activeTab === 'chat' && (
+          <ChatTab matchId={matchId} messages={chat} token={token} user={user} onRequireAuth={() => setShowAuth(true)} />
+        )}
+        {activeTab === 'ask' && <AskTab matchId={matchId} />}
+      </main>
+
+      {showAuth && <AuthModal onAuth={handleAuth} onClose={() => setShowAuth(false)} />}
+    </div>
+  );
+}
