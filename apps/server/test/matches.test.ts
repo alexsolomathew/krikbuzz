@@ -8,6 +8,7 @@ import type { EmitBallHooks } from '../src/services/ballService.js';
 
 const dbUrl = process.env.DATABASE_URL ?? 'postgres://krikbuzz:krikbuzz@localhost:5432/krikbuzz';
 const SECRET = 'test-secret-123456';
+const TEST_MATCH_ID = 'test-matches';
 
 describe('Matches & Simulate contract', () => {
   const pool = createPool(dbUrl);
@@ -18,8 +19,12 @@ describe('Matches & Simulate contract', () => {
 
   beforeAll(async () => {
     await runMigrationsAndSeed(pool);
-    await pool.query(`DELETE FROM balls WHERE match_id = 'demo'`);
-    await pool.query(`UPDATE matches SET current_cycle = 1, current_innings = 1, target_runs = NULL, next_seq = 0 WHERE id = 'demo'`);
+    await pool.query(`DELETE FROM matches WHERE id = $1`, [TEST_MATCH_ID]);
+    await pool.query(
+      `INSERT INTO matches (id, title, team_a, team_b, overs_limit, status, current_cycle, current_innings, target_runs, next_seq)
+       VALUES ($1, 'Matches Test T5', 'IND', 'AUS', 5, 'live', 1, 1, NULL, 0)`,
+      [TEST_MATCH_ID]
+    );
 
     const adminRes = await request(app).post('/api/auth/login').send({
       email: 'admin@krikbuzz.local',
@@ -35,9 +40,8 @@ describe('Matches & Simulate contract', () => {
   });
 
   afterAll(async () => {
-    await pool.query(`DELETE FROM balls WHERE match_id = 'demo'`);
+    await pool.query(`DELETE FROM matches WHERE id = $1`, [TEST_MATCH_ID]);
     await pool.query(`DELETE FROM matches WHERE id = 'test-rollover'`);
-    await pool.query(`UPDATE matches SET current_cycle = 1, current_innings = 1, target_runs = NULL, next_seq = 0 WHERE id = 'demo'`);
     await bus.close();
     await pool.end();
   });
@@ -49,26 +53,26 @@ describe('Matches & Simulate contract', () => {
   });
 
   it('enforces admin-only POST /api/matches/:id/simulate and returns balls after seq', async () => {
-    expect((await request(app).post('/api/matches/demo/simulate').send({})).status).toBe(401);
+    expect((await request(app).post(`/api/matches/${TEST_MATCH_ID}/simulate`).send({})).status).toBe(401);
     expect(
-      (await request(app).post('/api/matches/demo/simulate').set('Authorization', `Bearer ${fanToken}`).send({})).status
+      (await request(app).post(`/api/matches/${TEST_MATCH_ID}/simulate`).set('Authorization', `Bearer ${fanToken}`).send({})).status
     ).toBe(403);
 
     const b1 = await request(app)
-      .post('/api/matches/demo/simulate')
+      .post(`/api/matches/${TEST_MATCH_ID}/simulate`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ runs: 4 });
     expect(b1.status).toBe(201);
     expect(b1.body.ball.seq).toBe(1);
 
     const b2 = await request(app)
-      .post('/api/matches/demo/simulate')
+      .post(`/api/matches/${TEST_MATCH_ID}/simulate`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ runs: 6 });
     expect(b2.status).toBe(201);
     expect(b2.body.ball.seq).toBe(2);
 
-    const replay = await request(app).get('/api/matches/demo/balls?since=1');
+    const replay = await request(app).get(`/api/matches/${TEST_MATCH_ID}/balls?since=1`);
     expect(replay.status).toBe(200);
     expect(replay.body.balls).toHaveLength(1);
     expect(replay.body.balls[0].seq).toBe(2);
@@ -78,7 +82,7 @@ describe('Matches & Simulate contract', () => {
     const results = await Promise.all(
       Array.from({ length: 10 }, () =>
         request(app)
-          .post('/api/matches/demo/simulate')
+          .post(`/api/matches/${TEST_MATCH_ID}/simulate`)
           .set('Authorization', `Bearer ${adminToken}`)
           .send({ runs: 1 })
       )
@@ -91,10 +95,10 @@ describe('Matches & Simulate contract', () => {
   it('returns matches with computed scorecard and validates unknown match / bad payload', async () => {
     const listRes = await request(app).get('/api/matches');
     expect(listRes.status).toBe(200);
-    const demo = listRes.body.matches.find((m: { id: string }) => m.id === 'demo');
-    expect(demo).toBeDefined();
-    expect(demo.nextSeq).toBe(12);
-    expect(demo.scorecard.innings1.runs).toBe(20);
+    const testMatch = listRes.body.matches.find((m: { id: string }) => m.id === TEST_MATCH_ID);
+    expect(testMatch).toBeDefined();
+    expect(testMatch.nextSeq).toBe(12);
+    expect(testMatch.scorecard.innings1.runs).toBe(20);
 
     const missingBalls = await request(app).get('/api/matches/does-not-exist/balls');
     expect(missingBalls.status).toBe(404);
@@ -106,7 +110,7 @@ describe('Matches & Simulate contract', () => {
     expect(missingSim.status).toBe(404);
 
     const badPayload = await request(app)
-      .post('/api/matches/demo/simulate')
+      .post(`/api/matches/${TEST_MATCH_ID}/simulate`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ runs: 99 });
     expect(badPayload.status).toBe(400);

@@ -45,13 +45,17 @@ describe('cricketEngine', () => {
     const balls: BallRow[] = Array.from({ length: 6 }, (_, i) =>
       makeBall({ seq: i + 1, over_num: 1, ball_in_over: i + 1, runs_bat: 0, total_runs: 0 })
     );
-    const next = planNextDelivery(balls, {
-      oversLimit: 5,
-      currentInnings: 1,
-      targetRuns: null,
-      teamA: 'IND',
-      teamB: 'AUS',
-    });
+    const next = planNextDelivery(
+      balls,
+      {
+        oversLimit: 5,
+        currentInnings: 1,
+        targetRuns: null,
+        teamA: 'IND',
+        teamB: 'AUS',
+      },
+      { runs: 0 }
+    );
     expect(next.overNum).toBe(2);
     expect(next.ballInOver).toBe(1);
     expect(next.striker).toBe('Y. Jaiswal'); // rotated at end of over 1
@@ -98,13 +102,17 @@ describe('cricketEngine', () => {
     expect(card.innings1.legalBalls).toBe(3);
     expect(card.innings1.batting.find((b) => b.name === 'Y. Jaiswal')?.dismissal).toBe('retired hurt');
 
-    const next = planNextDelivery(balls, {
-      oversLimit: 5,
-      currentInnings: 1,
-      targetRuns: null,
-      teamA: 'IND',
-      teamB: 'AUS',
-    });
+    const next = planNextDelivery(
+      balls,
+      {
+        oversLimit: 5,
+        currentInnings: 1,
+        targetRuns: null,
+        teamA: 'IND',
+        teamB: 'AUS',
+      },
+      { runs: 0 }
+    );
     expect(next.striker).toBe('V. Kohli');
     expect(next.nonStriker).toBe('R. Sharma');
   });

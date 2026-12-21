@@ -51,7 +51,7 @@ describe('Simulator continuous loop', () => {
     const events: MatchEvent[] = [];
     const unsubscribe = bus.subscribe(TEST_MATCH_ID, (ev) => events.push(ev));
     try {
-      await tickSimulator(pool, bus, undefined, TEST_MATCH_ID);
+      await tickSimulator(pool, bus, undefined, TEST_MATCH_ID, {});
     } finally {
       unsubscribe();
     }

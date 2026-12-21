@@ -10,8 +10,8 @@ import { createChatRouter } from '../src/routes/chat.js';
 import type { AIClient } from '../src/services/aiClient.js';
 import { createRedisRateLimiter, InMemoryRateLimiter } from '../src/services/rateLimitService.js';
 
-const dbUrl = process.env.DATABASE_URL ?? 'postgres://krikbuzz:krikbuzz@127.0.0.1:5433/krikbuzz';
-const redisUrl = process.env.REDIS_URL ?? 'redis://127.0.0.1:6380';
+const dbUrl = process.env.DATABASE_URL ?? 'postgres://krikbuzz:krikbuzz@localhost:5432/krikbuzz';
+const redisUrl = process.env.REDIS_URL ?? 'redis://localhost:6379';
 const SECRET = 'test-secret-123456';
 const TEST_MATCH_ID = 'test-chat';
 

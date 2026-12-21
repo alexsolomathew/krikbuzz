@@ -4,6 +4,29 @@ import type { Ball, ChatMessage, LeaderboardEntry, MatchDTO } from '../types';
 
 export type ConnectionState = 'connecting' | 'live' | 'reconnecting' | 'offline';
 
+function mergeBallsSorted(existing: Ball[], incoming: Ball[], cycleHint: number | null) {
+  const map = new Map<number, Ball>();
+  for (const b of existing) map.set(b.seq, b);
+  for (const b of incoming) map.set(b.seq, b);
+  const all = Array.from(map.values()).sort((a, b) => a.seq - b.seq);
+  const latestCycle = all[all.length - 1]?.cycle ?? cycleHint;
+  const filtered = latestCycle !== null ? all.filter((b) => b.cycle === latestCycle) : all;
+  return { all, balls: filtered, latestCycle };
+}
+
+function advanceContiguousSeq(currentContiguous: number, sortedAllBalls: Ball[]): number {
+  let cursor = currentContiguous;
+  for (const b of sortedAllBalls) {
+    if (b.seq <= cursor) continue;
+    if (cursor === 0 || b.seq === cursor + 1) {
+      cursor = b.seq;
+    } else {
+      break;
+    }
+  }
+  return cursor;
+}
+
 export function useMatchSocket(matchId: string) {
   const [match, setMatch] = useState<MatchDTO | null>(null);
   const [balls, setBalls] = useState<Ball[]>([]);
@@ -15,42 +38,43 @@ export function useMatchSocket(matchId: string) {
 
   const lastSeqRef = useRef(0);
   const activeCycleRef = useRef<number | null>(null);
+  const ballsRef = useRef<Ball[]>([]);
   const gapFetchInFlightRef = useRef(false);
-
-  const mergeBallsSorted = useCallback((existing: Ball[], incoming: Ball[]) => {
-    const map = new Map<number, Ball>();
-    for (const b of existing) map.set(b.seq, b);
-    for (const b of incoming) map.set(b.seq, b);
-    const all = Array.from(map.values()).sort((a, b) => a.seq - b.seq);
-    const latestCycle = all[all.length - 1]?.cycle ?? activeCycleRef.current;
-    activeCycleRef.current = latestCycle;
-    const filtered = latestCycle !== null ? all.filter((b) => b.cycle === latestCycle) : all;
-    if (all.length > 0) {
-      lastSeqRef.current = Math.max(lastSeqRef.current, all[all.length - 1].seq);
-    }
-    return filtered;
-  }, []);
+  const mountedRef = useRef(true);
+  const refreshGenRef = useRef(0);
+  const gapGenRef = useRef(0);
 
   const refreshSnapshots = useCallback(async () => {
+    const gen = ++refreshGenRef.current;
     try {
       const [mRes, lbRes, chRes] = await Promise.all([
         api.getMatches(),
         api.getLeaderboard(matchId),
         api.getChat(matchId),
       ]);
+      if (!mountedRef.current || gen !== refreshGenRef.current) return;
       const found = mRes.matches.find((m) => m.id === matchId) ?? null;
       if (found) {
-        setMatch(found);
-        activeCycleRef.current = found.currentCycle;
+        if (activeCycleRef.current !== null && found.currentCycle > activeCycleRef.current) {
+          setInningsSummary(null);
+        }
+        if (activeCycleRef.current === null || found.currentCycle >= activeCycleRef.current) {
+          activeCycleRef.current = found.currentCycle;
+        }
+        setMatch((prev) => (!prev || found.nextSeq >= prev.nextSeq ? found : prev));
       }
       setLeaderboard(lbRes.leaderboard);
       setChat(chRes.messages);
       setOfflineMeta(null);
     } catch {
+      if (!mountedRef.current || gen !== refreshGenRef.current) return;
       const cached = loadCachedMatchSnapshot();
       if (cached && cached.match.id === matchId) {
-        setMatch(cached.match);
-        setBalls(cached.balls);
+        setMatch((prev) => prev ?? cached.match);
+        if (ballsRef.current.length === 0) {
+          ballsRef.current = cached.balls;
+          setBalls(cached.balls);
+        }
         setOfflineMeta({ savedAt: cached.savedAt, isStale: cached.isStale });
         setConnectionState('offline');
       }
@@ -61,23 +85,40 @@ export function useMatchSocket(matchId: string) {
     async (fromSeq: number) => {
       if (gapFetchInFlightRef.current) return;
       gapFetchInFlightRef.current = true;
+      const gen = ++gapGenRef.current;
       try {
         const [{ balls: missed }, matchesRes] = await Promise.all([
           api.getBalls(matchId, fromSeq),
           api.getMatches(),
         ]);
+        if (!mountedRef.current || gen !== gapGenRef.current) return;
         if (missed.length > 0) {
-          setBalls((prev) => mergeBallsSorted(prev, missed));
+          const prevCycle = activeCycleRef.current;
+          const merged = mergeBallsSorted(ballsRef.current, missed, prevCycle);
+          if (merged.latestCycle !== null && prevCycle !== null && merged.latestCycle > prevCycle) {
+            setInningsSummary(null);
+          }
+          activeCycleRef.current = merged.latestCycle;
+          ballsRef.current = merged.balls;
+          const nextContiguous = advanceContiguousSeq(lastSeqRef.current, merged.all);
+          // Trust authoritative HTTP catch-up ceiling if older cycles were pruned by retention
+          const maxMissedSeq = missed[missed.length - 1].seq;
+          lastSeqRef.current = Math.max(nextContiguous, maxMissedSeq);
+          setBalls(merged.balls);
         }
         const m = matchesRes.matches.find((x) => x.id === matchId);
-        if (m) setMatch(m);
+        if (m) {
+          setMatch((prev) => (!prev || m.nextSeq >= prev.nextSeq ? m : prev));
+        }
       } catch {
-        // Will retry on next reconnect
+        // Keep lastSeqRef at last contiguous sequence so next reconnect retries from the gap
       } finally {
-        gapFetchInFlightRef.current = false;
+        if (gen === gapGenRef.current) {
+          gapFetchInFlightRef.current = false;
+        }
       }
     },
-    [matchId, mergeBallsSorted]
+    [matchId]
   );
 
   useEffect(() => {
@@ -86,8 +127,10 @@ export function useMatchSocket(matchId: string) {
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
 
+    mountedRef.current = true;
     lastSeqRef.current = 0;
     activeCycleRef.current = null;
+    ballsRef.current = [];
     gapFetchInFlightRef.current = false;
     setMatch(null);
     setBalls([]);
@@ -112,6 +155,7 @@ export function useMatchSocket(matchId: string) {
       ws = new WebSocket(wsUrl);
 
       ws.onopen = () => {
+        if (closed) return;
         const wasReconnect = attempt > 0;
         attempt = 0;
         setConnectionState('live');
@@ -123,6 +167,7 @@ export function useMatchSocket(matchId: string) {
       };
 
       ws.onmessage = (ev) => {
+        if (closed) return;
         let msg: any;
         try {
           msg = JSON.parse(ev.data);
@@ -133,21 +178,32 @@ export function useMatchSocket(matchId: string) {
         if (msg.type === 'ball') {
           const ball = msg as Ball & { type: string; scorecard?: MatchDTO['scorecard'] };
           if (ball.seq <= lastSeqRef.current) return;
+          if (ballsRef.current.some((b) => b.seq === ball.seq)) return;
 
-          // Detect sequence gap caused by transient Redis Pub/Sub loss and recover via HTTP
-          if (lastSeqRef.current > 0 && ball.seq > lastSeqRef.current + 1) {
-            const gapStart = lastSeqRef.current;
-            setBalls((prev) => mergeBallsSorted(prev, [ball]));
-            void recoverSequenceGap(gapStart);
+          const prevCycle = activeCycleRef.current;
+          const prevContiguous = lastSeqRef.current;
+          const isGap = prevContiguous > 0 && ball.seq > prevContiguous + 1;
+
+          const merged = mergeBallsSorted(ballsRef.current, [ball], prevCycle);
+          if (merged.latestCycle !== null && prevCycle !== null && merged.latestCycle > prevCycle) {
+            setInningsSummary(null);
+          }
+          activeCycleRef.current = merged.latestCycle;
+          ballsRef.current = merged.balls;
+
+          if (isGap) {
+            // Leave lastSeqRef at the last contiguous sequence until HTTP gap recovery succeeds
+            setBalls(merged.balls);
+            void recoverSequenceGap(prevContiguous);
           } else {
-            lastSeqRef.current = ball.seq;
-            setBalls((prev) => mergeBallsSorted(prev, [ball]));
+            lastSeqRef.current = advanceContiguousSeq(prevContiguous, merged.all);
+            setBalls(merged.balls);
           }
 
           if (ball.scorecard) {
             const sc = ball.scorecard;
             setMatch((prev) =>
-              prev
+              prev && ball.seq >= prev.nextSeq
                 ? {
                     ...prev,
                     currentCycle: ball.cycle,
@@ -160,9 +216,10 @@ export function useMatchSocket(matchId: string) {
             );
           }
         } else if (msg.type === 'ball_commentary') {
-          setBalls((prev) =>
-            prev.map((b) => (b.seq === msg.seq ? { ...b, commentary: msg.commentary } : b))
+          ballsRef.current = ballsRef.current.map((b) =>
+            b.seq === msg.seq ? { ...b, commentary: msg.commentary } : b
           );
+          setBalls(ballsRef.current);
         } else if (msg.type === 'chat_message') {
           setChat((prev) => (prev.some((c) => c.id === msg.message.id) ? prev : [...prev.slice(-49), msg.message]));
         } else if (msg.type === 'leaderboard_update') {
@@ -185,10 +242,14 @@ export function useMatchSocket(matchId: string) {
 
     return () => {
       closed = true;
+      mountedRef.current = false;
+      refreshGenRef.current += 1;
+      gapGenRef.current += 1;
+      gapFetchInFlightRef.current = false;
       if (retryTimer) clearTimeout(retryTimer);
       ws?.close();
     };
-  }, [matchId, mergeBallsSorted, recoverSequenceGap, refreshSnapshots]);
+  }, [matchId, recoverSequenceGap, refreshSnapshots]);
 
   useEffect(() => {
     if (match && offlineMeta === null) {

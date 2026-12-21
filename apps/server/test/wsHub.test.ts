@@ -7,6 +7,7 @@ import { InMemoryEventBus } from '../src/realtime/eventBus.js';
 import { attachWebSocketHub } from '../src/realtime/wsHub.js';
 
 const dbUrl = process.env.DATABASE_URL ?? 'postgres://krikbuzz:krikbuzz@localhost:5432/krikbuzz';
+const TEST_MATCH_ID = 'test-ws-hub';
 
 describe('WebSocket Hub zero-gap replay', () => {
   const pool = createPool(dbUrl);
@@ -17,13 +18,17 @@ describe('WebSocket Hub zero-gap replay', () => {
 
   beforeAll(async () => {
     await runMigrationsAndSeed(pool);
-    await pool.query(`DELETE FROM balls WHERE match_id = 'demo'`);
-    await pool.query(`UPDATE matches SET current_cycle = 1, next_seq = 3 WHERE id = 'demo'`);
+    await pool.query(`DELETE FROM matches WHERE id = $1`, [TEST_MATCH_ID]);
+    await pool.query(
+      `INSERT INTO matches (id, title, team_a, team_b, overs_limit, status, current_cycle, current_innings, target_runs, next_seq)
+       VALUES ($1, 'WS Hub Test T5', 'IND', 'AUS', 5, 'live', 1, 1, NULL, 3)`,
+      [TEST_MATCH_ID]
+    );
     for (let seq = 1; seq <= 3; seq++) {
       await pool.query(
         `INSERT INTO balls (match_id, cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs, striker, non_striker, bowler)
-         VALUES ('demo', 1, $1, 1, 1, $1, true, 1, 0, 'none', 1, 'R. Sharma', 'Y. Jaiswal', 'M. Starc')`,
-        [seq]
+         VALUES ($1, 1, $2, 1, 1, $2, true, 1, 0, 'none', 1, 'R. Sharma', 'Y. Jaiswal', 'M. Starc')`,
+        [TEST_MATCH_ID, seq]
       );
     }
 
@@ -37,23 +42,22 @@ describe('WebSocket Hub zero-gap replay', () => {
     hub.close();
     server.close();
     await bus.close();
-    await pool.query(`DELETE FROM balls WHERE match_id = 'demo'`);
-    await pool.query(`UPDATE matches SET current_cycle = 1, next_seq = 0 WHERE id = 'demo'`);
+    await pool.query(`DELETE FROM matches WHERE id = $1`, [TEST_MATCH_ID]);
     await pool.end();
   });
 
   it('replays balls after since=<seq> in ascending order before live events without duplicates', async () => {
     const received: number[] = [];
     await new Promise<void>((resolve, reject) => {
-      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=demo&since=1`);
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=${TEST_MATCH_ID}&since=1`);
       ws.on('message', (raw) => {
         const msg = JSON.parse(raw.toString());
         if (msg.type === 'ball') {
           received.push(msg.seq);
           if (received.length === 2) {
-            void bus.publish('demo', {
+            void bus.publish(TEST_MATCH_ID, {
               type: 'ball',
-              matchId: 'demo',
+              matchId: TEST_MATCH_ID,
               seq: 4,
               ball: { seq: 4 } as never,
             });
@@ -73,11 +77,11 @@ describe('WebSocket Hub zero-gap replay', () => {
   it('handles simultaneous ball publication during replay and subsequent reconnect catch-up', async () => {
     const firstBatch: number[] = [];
     await new Promise<void>((resolve, reject) => {
-      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=demo&since=0`);
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=${TEST_MATCH_ID}&since=0`);
       ws.on('open', () => {
         // Publish duplicate seq 3 (already in DB snapshot) and new seq 5 concurrently as replay runs
-        void bus.publish('demo', { type: 'ball', matchId: 'demo', seq: 3, ball: { seq: 3 } as never });
-        void bus.publish('demo', { type: 'ball', matchId: 'demo', seq: 5, ball: { seq: 5 } as never });
+        void bus.publish(TEST_MATCH_ID, { type: 'ball', matchId: TEST_MATCH_ID, seq: 3, ball: { seq: 3 } as never });
+        void bus.publish(TEST_MATCH_ID, { type: 'ball', matchId: TEST_MATCH_ID, seq: 5, ball: { seq: 5 } as never });
       });
       ws.on('message', (raw) => {
         const msg = JSON.parse(raw.toString());
@@ -97,11 +101,11 @@ describe('WebSocket Hub zero-gap replay', () => {
   it('delivers non-ball events such as commentary and chat after replay completes', async () => {
     const events: Array<{ type: string; seq?: number; commentary?: string }> = [];
     await new Promise<void>((resolve, reject) => {
-      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=demo&since=3`);
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=${TEST_MATCH_ID}&since=3`);
       ws.on('open', () => {
-        void bus.publish('demo', {
+        void bus.publish(TEST_MATCH_ID, {
           type: 'ball_commentary',
-          matchId: 'demo',
+          matchId: TEST_MATCH_ID,
           seq: 3,
           commentary: 'Driven smoothly through extra cover!',
         });
@@ -120,7 +124,7 @@ describe('WebSocket Hub zero-gap replay', () => {
     expect(events).toEqual([
       {
         type: 'ball_commentary',
-        matchId: 'demo',
+        matchId: TEST_MATCH_ID,
         seq: 3,
         commentary: 'Driven smoothly through extra cover!',
       },
@@ -160,7 +164,7 @@ describe('WebSocket Hub zero-gap replay', () => {
 
     try {
       const closeResult = await new Promise<{ code: number; reason: string }>((resolve, reject) => {
-        const ws = new WebSocket(`ws://127.0.0.1:${localPort}/ws?matchId=demo`);
+        const ws = new WebSocket(`ws://127.0.0.1:${localPort}/ws?matchId=${TEST_MATCH_ID}`);
         ws.on('close', (code, reason) => {
           resolve({ code, reason: reason.toString() });
         });
@@ -188,7 +192,7 @@ describe('WebSocket Hub zero-gap replay', () => {
       await Promise.all(
         Array.from({ length: 12 }, () => {
           return new Promise<void>((resolve, reject) => {
-            const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=demo&since=3`);
+            const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=${TEST_MATCH_ID}&since=3`);
             sockets.push(ws);
             ws.on('open', () => resolve());
             ws.on('error', reject);

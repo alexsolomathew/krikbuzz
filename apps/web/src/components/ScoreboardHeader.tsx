@@ -26,14 +26,14 @@ export function ScoreboardHeader({
   const minsAgo = offlineMeta ? Math.max(1, Math.round((Date.now() - offlineMeta.savedAt) / 60000)) : 0;
 
   return (
-    <header className="sticky top-0 z-20 rounded-2xl border border-emerald-500/20 bg-[#0d1724]/95 backdrop-blur p-4 shadow-lg">
-      <div className="flex items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-2 font-medium text-slate-300">
-          <span className="uppercase tracking-wider text-emerald-400">{match.title}</span>
-          <span className="text-slate-500">· Cycle #{match.currentCycle}</span>
+    <header className="rounded-2xl border border-emerald-500/20 bg-[#0d1724]/95 p-3 shadow-lg backdrop-blur sm:p-4">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs">
+        <div className="flex min-w-0 items-center gap-1.5 font-medium text-slate-300">
+          <span className="truncate uppercase tracking-wider text-emerald-400">{match.title}</span>
+          <span className="shrink-0 whitespace-nowrap text-slate-500">· Cycle #{match.currentCycle}</span>
         </div>
         <span
-          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-semibold ${
+          className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 font-semibold ${
             connectionState === 'live'
               ? 'bg-emerald-500/15 text-emerald-300'
               : connectionState === 'offline'
@@ -48,13 +48,13 @@ export function ScoreboardHeader({
         </span>
       </div>
 
-      <div className="mt-2 flex flex-wrap items-baseline justify-between gap-3" aria-live="polite">
-        <div>
-          <span className="text-lg font-bold text-slate-200 mr-2">{battingTeam}</span>
-          <span className="text-3xl font-extrabold tracking-tight text-white tabular-nums">
+      <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 sm:mt-2" aria-live="polite">
+        <div className="flex flex-wrap items-baseline gap-x-2">
+          <span className="text-base font-bold text-slate-200 sm:text-lg">{battingTeam}</span>
+          <span className="text-2xl font-extrabold tracking-tight text-white tabular-nums sm:text-3xl">
             {activeInn.runs}/{activeInn.wickets}
           </span>
-          <span className="ml-2 text-sm font-medium text-slate-400 tabular-nums">
+          <span className="text-xs font-medium text-slate-400 tabular-nums sm:text-sm">
             ({activeInn.overs} / {match.oversLimit} ov)
           </span>
         </div>
@@ -66,12 +66,18 @@ export function ScoreboardHeader({
         </div>
       </div>
 
+      {sc.resultText && (
+        <div className="mt-2 inline-flex items-center rounded-lg border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold text-emerald-300">
+          {sc.resultText}
+        </div>
+      )}
+
       {activeInn.recentBalls.length > 0 && (
-        <div className="mt-3 flex items-center gap-1.5 overflow-x-auto pb-1" aria-label="Recent deliveries">
+        <div className="no-scrollbar mt-2.5 flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:mt-3" aria-label="Recent deliveries">
           {activeInn.recentBalls.map((rb) => (
             <span
               key={rb.seq}
-              className={`inline-flex h-7 min-w-7 items-center justify-center rounded-full px-2 text-xs font-bold tabular-nums ${
+              className={`inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full px-1.5 text-xs font-bold tabular-nums sm:h-7 sm:min-w-7 sm:px-2 ${
                 rb.isWicket
                   ? 'bg-rose-500 text-white'
                   : rb.isBoundary

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, ApiError } from '../api/client';
 import type { LeaderboardEntry, MatchDTO, User } from '../types';
 
@@ -23,7 +23,12 @@ export function PredictionsTab({
 
   const nextOver = match?.scorecard.nextPredictableOver ?? 1;
   const oversLimit = match?.oversLimit ?? 5;
-  const canPredict = nextOver <= oversLimit;
+  const canPredict = Boolean(match) && nextOver <= oversLimit;
+
+  useEffect(() => {
+    setStatusMsg('');
+    setErrorMsg('');
+  }, [nextOver, match?.currentCycle]);
 
   const submit = async (bucket: '0-5' | '6-10' | '11+') => {
     if (!user) {
@@ -49,23 +54,26 @@ export function PredictionsTab({
       <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
         <h3 className="text-sm font-bold text-white">Predict Next Over Runs</h3>
         <p className="mt-1 text-xs text-slate-400">
-          10 pts exact · 3 pts adjacent bucket. Locks as soon as Over {nextOver} starts.
+          10 pts exact · 3 pts adjacent bucket.
         </p>
 
         {canPredict ? (
-          <div className="mt-3 grid grid-cols-3 gap-2">
-            {BUCKETS.map((b) => (
-              <button
-                key={b}
-                type="button"
-                disabled={busy}
-                onClick={() => void submit(b)}
-                className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 py-3 text-sm font-bold text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
-              >
-                {b} runs
-              </button>
-            ))}
-          </div>
+          <>
+            <p className="mt-1 text-xs text-slate-400">Locks as soon as Over {nextOver} starts.</p>
+            <div className="mt-3 grid grid-cols-3 gap-2">
+              {BUCKETS.map((b) => (
+                <button
+                  key={b}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void submit(b)}
+                  className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 py-3 text-sm font-bold text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+                >
+                  {b} runs
+                </button>
+              ))}
+            </div>
+          </>
         ) : (
           <p className="mt-3 text-xs text-amber-300">All overs in this innings have started.</p>
         )}
@@ -77,7 +85,7 @@ export function PredictionsTab({
       <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
         <h3 className="text-sm font-bold text-white mb-2">Live Leaderboard</h3>
         {leaderboard.length === 0 ? (
-          <p className="text-xs text-slate-500">No scored predictions yet for this cycle.</p>
+          <p className="text-xs text-slate-500">No scored predictions yet.</p>
         ) : (
           <ol className="divide-y divide-slate-800 text-sm">
             {leaderboard.map((row, idx) => (

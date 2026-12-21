@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Bell, LogIn, LogOut } from 'lucide-react';
-import { api } from './api/client';
+import { api, ApiError } from './api/client';
 import { AskTab } from './components/AskTab';
 import { AuthModal } from './components/AuthModal';
 import { ChatTab } from './components/ChatTab';
@@ -26,6 +26,7 @@ export function App() {
   const [activeTab, setActiveTab] = useState<TabId>('feed');
   const [showAuth, setShowAuth] = useState(false);
   const [pushState, setPushState] = useState<string>('');
+  const [simError, setSimError] = useState<string | null>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   // JWT lives in HttpOnly cookie (XSS-safe); sessionStorage holds non-sensitive UI profile only
   const [token, setToken] = useState<string | null>(null);
@@ -45,8 +46,23 @@ export function App() {
         setUser(res.user);
         sessionStorage.setItem('krikbuzz:user', JSON.stringify(res.user));
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (err instanceof ApiError && err.status === 401) {
+          sessionStorage.removeItem('krikbuzz:user');
+          setToken(null);
+          setUser(null);
+        }
+      });
   }, []);
+
+  const handleSimulate = async (body: Record<string, unknown>) => {
+    setSimError(null);
+    try {
+      await api.simulateBall(matchId, token ?? undefined, body);
+    } catch (err) {
+      setSimError(err instanceof ApiError ? err.message : 'Simulation failed');
+    }
+  };
 
   const handleAuth = (newToken: string, newUser: User) => {
     sessionStorage.setItem('krikbuzz:user', JSON.stringify(newUser));
@@ -102,94 +118,113 @@ export function App() {
   };
 
   return (
-    <div className="mx-auto min-h-screen max-w-4xl px-3 pb-24 pt-3 sm:px-6">
-      <nav className="mb-3 flex items-center justify-between">
-        <span className="text-base font-black tracking-tight text-white">
+    <div className="mx-auto min-h-screen max-w-4xl px-3 pb-24 pt-2 sm:px-6 sm:pt-3">
+      <nav className="mb-2 flex items-center justify-between gap-2">
+        <span className="whitespace-nowrap text-sm font-black tracking-tight text-white sm:text-base">
           KRIKBUZZ <span className="text-emerald-400">LIVE</span>
         </span>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={() => void enableWicketAlerts()}
-            className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 hover:border-emerald-500/40"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-slate-200 hover:border-emerald-500/40 sm:px-2.5"
           >
-            <Bell className="h-3.5 w-3.5 text-emerald-400" />
+            <Bell className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
             {pushState || 'Wicket Alerts'}
           </button>
           {user ? (
             <button
               type="button"
               onClick={logout}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200"
+              className="inline-flex max-w-[140px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 sm:max-w-none sm:px-3"
             >
-              <span>{user.name}</span>
-              <LogOut className="h-3.5 w-3.5" />
+              <span className="truncate">{user.name}</span>
+              <LogOut className="h-3.5 w-3.5 shrink-0" />
             </button>
           ) : (
             <button
               type="button"
               onClick={() => setShowAuth(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950"
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-emerald-500 px-2.5 py-1.5 text-xs font-bold text-slate-950 sm:px-3"
             >
-              <LogIn className="h-3.5 w-3.5" />
+              <LogIn className="h-3.5 w-3.5 shrink-0" />
               Sign In
             </button>
           )}
         </div>
       </nav>
 
-      <ScoreboardHeader match={match} connectionState={connectionState} offlineMeta={offlineMeta} />
+      <div className="sticky top-0 z-20 space-y-2 bg-[#09111a]/95 pb-2 pt-1 backdrop-blur">
+        <ScoreboardHeader match={match} connectionState={connectionState} offlineMeta={offlineMeta} />
+
+        <div role="tablist" aria-label="Match sections" className="grid grid-cols-5 gap-1 rounded-xl bg-slate-900 p-1">
+          {TABS.map((t, idx) => (
+            <button
+              key={t.id}
+              id={`tab-${t.id}`}
+              ref={(el) => {
+                tabRefs.current[idx] = el;
+              }}
+              role="tab"
+              type="button"
+              tabIndex={activeTab === t.id ? 0 : -1}
+              aria-selected={activeTab === t.id}
+              aria-controls={`panel-${t.id}`}
+              onClick={() => setActiveTab(t.id)}
+              onKeyDown={(e) => onTabKeyDown(e, idx)}
+              className={`rounded-lg py-2 text-xs font-bold transition ${
+                activeTab === t.id ? 'bg-emerald-500 text-slate-950' : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      </div>
 
       {user?.role === 'admin' && (
-        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
-          <span className="font-bold text-amber-300 mr-auto">Admin Controls:</span>
-          <button
-            type="button"
-            onClick={() => void api.simulateBall(matchId, token ?? '', {})}
-            className="rounded-lg bg-slate-800 px-2.5 py-1 font-semibold text-slate-100 hover:bg-slate-700"
-          >
-            Simulate Ball
-          </button>
-          <button
-            type="button"
-            onClick={() => void api.simulateBall(matchId, token ?? '', { runs: 6 })}
-            className="rounded-lg bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-500"
-          >
-            Simulate 6
-          </button>
-          <button
-            type="button"
-            onClick={() => void api.simulateBall(matchId, token ?? '', { isWicket: true, wicketKind: 'bowled' })}
-            className="rounded-lg bg-rose-600 px-2.5 py-1 font-semibold text-white hover:bg-rose-500"
-          >
-            Simulate Wicket
-          </button>
+        <div className="mt-2 space-y-2">
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
+            <span className="mr-auto font-bold text-amber-300">Admin Controls:</span>
+            <button
+              type="button"
+              onClick={() => void handleSimulate({})}
+              className="rounded-lg bg-slate-800 px-2.5 py-1 font-semibold text-slate-100 hover:bg-slate-700"
+            >
+              Simulate Ball
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSimulate({ runs: 6 })}
+              className="rounded-lg bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-500"
+            >
+              Simulate 6
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSimulate({ isWicket: true, wicketKind: 'bowled' })}
+              className="rounded-lg bg-rose-600 px-2.5 py-1 font-semibold text-white hover:bg-rose-500"
+            >
+              Simulate Wicket
+            </button>
+          </div>
+          {simError && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
+            >
+              <span>{simError}</span>
+              <button
+                type="button"
+                onClick={() => setSimError(null)}
+                className="shrink-0 font-semibold text-rose-200 underline hover:text-white"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
         </div>
       )}
-
-      <div role="tablist" aria-label="Match sections" className="mt-4 grid grid-cols-5 gap-1 rounded-xl bg-slate-900 p-1">
-        {TABS.map((t, idx) => (
-          <button
-            key={t.id}
-            id={`tab-${t.id}`}
-            ref={(el) => {
-              tabRefs.current[idx] = el;
-            }}
-            role="tab"
-            type="button"
-            tabIndex={activeTab === t.id ? 0 : -1}
-            aria-selected={activeTab === t.id}
-            aria-controls={`panel-${t.id}`}
-            onClick={() => setActiveTab(t.id)}
-            onKeyDown={(e) => onTabKeyDown(e, idx)}
-            className={`rounded-lg py-2 text-xs font-bold transition ${
-              activeTab === t.id ? 'bg-emerald-500 text-slate-950' : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
 
       <main
         id={`panel-${activeTab}`}

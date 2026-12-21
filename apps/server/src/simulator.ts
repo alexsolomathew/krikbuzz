@@ -6,7 +6,7 @@ import { createPool } from './db/pool.js';
 import type { EventBus } from './realtime/eventBus.js';
 import { RedisEventBus } from './realtime/redisEventBus.js';
 import { createAIClient, type AIClient } from './services/aiClient.js';
-import { emitBall } from './services/ballService.js';
+import { emitBall, type EmitBallHooks } from './services/ballService.js';
 import { configureWebPush } from './services/pushService.js';
 
 /** Emits one simulated delivery for `matchId` and triggers over, commentary, push, and innings hooks. */
@@ -14,9 +14,10 @@ export async function tickSimulator(
   pool: Pool,
   bus: EventBus,
   ai?: AIClient,
-  matchId = 'demo'
+  matchId = 'demo',
+  hooks?: EmitBallHooks
 ): Promise<void> {
-  await emitBall(pool, bus, matchId, undefined, createBallHooks(pool, bus, ai));
+  await emitBall(pool, bus, matchId, undefined, hooks ?? createBallHooks(pool, bus, ai));
 }
 
 async function main() {

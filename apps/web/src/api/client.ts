@@ -22,8 +22,20 @@ export function loadCachedMatchSnapshot(): { match: MatchDTO; balls: Ball[]; sav
   try {
     const raw = localStorage.getItem(CACHE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as { match: MatchDTO; balls: Ball[]; savedAt: number };
-    return { ...parsed, isStale: Date.now() - parsed.savedAt > OFFLINE_STALE_MS };
+    const parsed = JSON.parse(raw) as unknown;
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      typeof (parsed as { savedAt?: unknown }).savedAt !== 'number' ||
+      !Number.isFinite((parsed as { savedAt: number }).savedAt) ||
+      !(parsed as { match?: unknown }).match ||
+      typeof (parsed as { match: unknown }).match !== 'object' ||
+      !Array.isArray((parsed as { balls?: unknown }).balls)
+    ) {
+      return null;
+    }
+    const valid = parsed as { match: MatchDTO; balls: Ball[]; savedAt: number };
+    return { ...valid, isStale: Date.now() - valid.savedAt > OFFLINE_STALE_MS };
   } catch {
     return null;
   }
@@ -61,30 +73,30 @@ export const api = {
   me: () => requestJson<{ user: User }>('/api/auth/me'),
   getMatches: () => requestJson<{ matches: MatchDTO[] }>('/api/matches'),
   getBalls: (matchId: string, since = 0) =>
-    requestJson<{ balls: Ball[] }>(`/api/matches/${matchId}/balls?since=${since}`),
+    requestJson<{ balls: Ball[] }>(`/api/matches/${encodeURIComponent(matchId)}/balls?since=${since}`),
   placePrediction: (matchId: string, innings: number, over: number, bucket: '0-5' | '6-10' | '11+', token?: string | null) =>
     requestJson<{ prediction: unknown }>(
-      `/api/matches/${matchId}/predictions`,
+      `/api/matches/${encodeURIComponent(matchId)}/predictions`,
       { method: 'POST', body: JSON.stringify({ innings, over, bucket }) },
       token
     ),
   getLeaderboard: (matchId: string) =>
-    requestJson<{ leaderboard: LeaderboardEntry[] }>(`/api/matches/${matchId}/leaderboard`),
+    requestJson<{ leaderboard: LeaderboardEntry[] }>(`/api/matches/${encodeURIComponent(matchId)}/leaderboard`),
   getChat: (matchId: string) =>
-    requestJson<{ messages: ChatMessage[] }>(`/api/matches/${matchId}/chat`),
+    requestJson<{ messages: ChatMessage[] }>(`/api/matches/${encodeURIComponent(matchId)}/chat`),
   postChat: (matchId: string, text: string, token?: string | null) =>
     requestJson<{ message: ChatMessage }>(
-      `/api/matches/${matchId}/chat`,
+      `/api/matches/${encodeURIComponent(matchId)}/chat`,
       { method: 'POST', body: JSON.stringify({ text }) },
       token
     ),
   askMatch: (matchId: string, question: string) =>
-    requestJson<{ answer: string; grounded: boolean }>(`/api/matches/${matchId}/ask`, {
+    requestJson<{ answer: string; grounded: boolean }>(`/api/matches/${encodeURIComponent(matchId)}/ask`, {
       method: 'POST',
       body: JSON.stringify({ question }),
     }),
   simulateBall: (matchId: string, token?: string | null, body: Record<string, unknown> = {}) =>
-    requestJson<{ ball: Ball }>(`/api/matches/${matchId}/simulate`, { method: 'POST', body: JSON.stringify(body) }, token),
+    requestJson<{ ball: Ball }>(`/api/matches/${encodeURIComponent(matchId)}/simulate`, { method: 'POST', body: JSON.stringify(body) }, token),
   getVapidKey: () => requestJson<{ publicKey: string }>('/api/push/public-key'),
   subscribePush: (subscription: PushSubscriptionJSON, token?: string | null) =>
     requestJson<{ ok: boolean }>('/api/push/subscribe', { method: 'POST', body: JSON.stringify(subscription) }, token),
