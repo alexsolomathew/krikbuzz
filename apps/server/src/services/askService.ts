@@ -330,14 +330,14 @@ export async function answerMatchQuestion(
   const hasStats =
     snapshot.totalBallsRecorded > 0 || Boolean(snapshot.previousCycle && snapshot.previousCycle.totalBallsRecorded > 0);
 
-  if (ai && hasStats && !OUT_OF_SCOPE_PATTERN.test(question)) {
+  if (ai && hasStats) {
     const systemPrompt = [
       'You are Krikbuzz AI Analyst. Answer the user question using ONLY the JSON match data provided below.',
       'STRICT RULES:',
       '1. Never invent, extrapolate, or guess any number, player, or event not explicitly present in the JSON.',
-      '2. If the JSON does not contain enough information to answer (e.g., weather, umpires, historical career stats, future predictions), reply: "I cannot answer that from the recorded match data."',
+      '2. First decide whether the question is strictly about this recorded match. If it is unrelated, asks for generic trivia/advice, weather, umpires, historical career stats, or future predictions, reply with EXACTLY: "I cannot answer that from the recorded match data." — never give generic answers.',
       '3. If totalBallsRecorded is 0 and previousCycle is present, answer from previousCycle and explicitly note that a new cycle just started.',
-      '4. Tolerate spelling mistakes and typos in the user question and interpret their intent.',
+      '4. Tolerate heavy spelling mistakes, missing spaces, and typos in the user question and interpret their intent.',
       '5. Keep the answer concise (1-3 sentences).',
     ].join('\n');
 
