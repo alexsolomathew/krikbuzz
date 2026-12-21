@@ -19,6 +19,7 @@ export function stripJsonCodeFence(raw: string): string {
  * Fetches JSON with an AbortController timeout, returning null on network, timeout, or non-OK status.
  */
 const BACKUP_GEMINI_MODEL = 'gemini-3.1-flash-lite';
+const RATE_LIMIT_COOLDOWN_MS = 60_000;
 
 async function fetchJsonWithTimeout<T>(
   url: string,
@@ -49,8 +50,19 @@ export function createAIClient(cfg: {
   llmFallbackModel: string;
 }): AIClient {
   const geminiModel = cfg.geminiModel?.trim() || 'gemini-3.5-flash-lite';
+  const cooldownUntil = new Map<string, number>();
+
+  function isCoolingDown(key: string): boolean {
+    const until = cooldownUntil.get(key) ?? 0;
+    return Date.now() < until;
+  }
+
+  function markRateLimited(key: string): void {
+    cooldownUntil.set(key, Date.now() + RATE_LIMIT_COOLDOWN_MS);
+  }
 
   async function callGemini(model: string, system: string, user: string, opts: GenerateOptions, budgetMs: number) {
+    if (isCoolingDown(model)) return { status: 429, text: null };
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.geminiApiKey)}`;
     const maxTokens = opts.maxTokens ?? 220;
     const { status, data } = await fetchJsonWithTimeout<{
@@ -72,6 +84,7 @@ export function createAIClient(cfg: {
       },
       budgetMs
     );
+    if (status === 429) markRateLimited(model);
     const candidate = data?.candidates?.[0];
     const finishReason = candidate?.finishReason;
     const text = candidate?.content?.parts?.[0]?.text?.trim();
