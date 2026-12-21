@@ -57,7 +57,9 @@ export function PredictionsTab({
           10 pts exact · 3 pts adjacent bucket.
         </p>
 
-        {canPredict ? (
+        {!match ? (
+          <p className="mt-3 text-xs text-slate-400">Loading predictions...</p>
+        ) : canPredict ? (
           <>
             <p className="mt-1 text-xs text-slate-400">Locks as soon as Over {nextOver} starts.</p>
             <div className="mt-3 grid grid-cols-3 gap-2">

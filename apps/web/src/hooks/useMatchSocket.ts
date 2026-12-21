@@ -182,9 +182,10 @@ export function useMatchSocket(matchId: string) {
 
           const prevCycle = activeCycleRef.current;
           const prevContiguous = lastSeqRef.current;
-          const isGap = prevContiguous > 0 && ball.seq > prevContiguous + 1;
-
           const merged = mergeBallsSorted(ballsRef.current, [ball], prevCycle);
+          const isCycleRollover = prevCycle !== null && merged.latestCycle !== prevCycle;
+          const isGap = !isCycleRollover && prevContiguous > 0 && ball.seq > prevContiguous + 1;
+
           if (merged.latestCycle !== null && prevCycle !== null && merged.latestCycle > prevCycle) {
             setInningsSummary(null);
           }
@@ -196,7 +197,10 @@ export function useMatchSocket(matchId: string) {
             setBalls(merged.balls);
             void recoverSequenceGap(prevContiguous);
           } else {
-            lastSeqRef.current = advanceContiguousSeq(prevContiguous, merged.all);
+            lastSeqRef.current =
+              isCycleRollover || prevContiguous === 0
+                ? advanceContiguousSeq(0, merged.balls)
+                : advanceContiguousSeq(prevContiguous, merged.all);
             setBalls(merged.balls);
           }
 

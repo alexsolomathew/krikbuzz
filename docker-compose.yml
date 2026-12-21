@@ -13,8 +13,10 @@ x-server-env: &server-env
   VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
   VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
   VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@krikbuzz.local}
-  COOKIE_SECURE: ${COOKIE_SECURE:-true}
+  # Set COOKIE_SECURE=true when serving HTTPS (SITE_ADDRESS=yourdomain.com)
+  COOKIE_SECURE: ${COOKIE_SECURE:-false}
   CORS_ORIGINS: ${CORS_ORIGINS:-}
+  PUSH_ALLOWED_HOSTS: ${PUSH_ALLOWED_HOSTS:-}
 
 services:
   postgres:

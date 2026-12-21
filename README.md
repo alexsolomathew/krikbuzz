@@ -137,6 +137,9 @@ All runtime variables are defined in [`.env.example`](.env.example), [`apps/serv
 | `VAPID_PUBLIC_KEY` | `""` (empty) | Optional VAPID public key (`npx web-push generate-vapid-keys`) for Web Push wicket alerts (`B2`). |
 | `VAPID_PRIVATE_KEY` | `""` (empty) | Optional VAPID private key paired with `VAPID_PUBLIC_KEY`. |
 | `VAPID_SUBJECT` | `mailto:admin@krikbuzz.local` | Contact URI for Web Push VAPID claims. |
+| `PUSH_ALLOWED_HOSTS` | `""` (empty) | Optional comma-separated exact or `*.suffix` hosts appended to the default Web Push SSRF allowlist (`fcm.googleapis.com`, `updates.push.services.mozilla.com`, `wpush.opera.com`, `*.push.services.mozilla.com`, `*.notify.windows.com`, `*.push.apple.com`, `*.push.samsungosp.com`). |
+| `COOKIE_SECURE` | `false` in Compose (set `true` for HTTPS) | Controls the `Secure` flag on the `kb_token` `HttpOnly` auth cookie (`false` matches local HTTP `:80`; set `true` when serving HTTPS via `SITE_ADDRESS`). |
+| `CORS_ORIGINS` | `""` (empty) | Optional comma-separated allowed CORS origins (`origin: false` in production when empty). |
 | `INSTANCE_ID` | `api-1` / `api-2` (or `HOSTNAME`) | Log prefix identifying the API replica. |
 | `SITE_ADDRESS` | `:80` | Caddy site address (`:80` for local HTTP, or your domain name for automatic HTTPS). |
 | `HTTP_PORT` / `HTTPS_PORT` | `80` / `443` | Host ports published by `caddy` in `docker-compose.yml`. |
@@ -242,7 +245,7 @@ npm test
 npm run build
 ```
 
-All **13 test files (56 tests)** run against real domain logic, PostgreSQL transactions, Redis Pub/Sub, and HTTP/WS contracts (`apps/server/test/*.test.ts`).
+All **13 test files (57 tests)** run against real domain logic, PostgreSQL transactions, Redis Pub/Sub, and HTTP/WS contracts (`apps/server/test/*.test.ts`).
 
 ### Load & Latency SLA Verification (Grafana k6)
 
@@ -299,6 +302,7 @@ All **13 test files (56 tests)** run against real domain logic, PostgreSQL trans
    - Clone the repository and create `.env` with strong production secrets plus:
      ```dotenv
      SITE_ADDRESS=krikbuzz.example.com
+     COOKIE_SECURE=true
      ```
    - Launch the stack:
      ```bash
