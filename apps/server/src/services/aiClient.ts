@@ -18,15 +18,21 @@ export function stripJsonCodeFence(raw: string): string {
 /**
  * Fetches JSON with an AbortController timeout, returning null on network, timeout, or non-OK status.
  */
-async function fetchJsonWithTimeout<T>(url: string, init: RequestInit, timeoutMs: number): Promise<T | null> {
+const BACKUP_GEMINI_MODEL = 'gemini-3.1-flash-lite';
+
+async function fetchJsonWithTimeout<T>(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<{ status: number; data: T | null }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, { ...init, signal: controller.signal });
-    if (!res.ok) return null;
-    return (await res.json()) as T;
+    if (!res.ok) return { status: res.status, data: null };
+    return { status: res.status, data: (await res.json()) as T };
   } catch {
-    return null;
+    return { status: 0, data: null };
   } finally {
     clearTimeout(timer);
   }
@@ -43,40 +49,57 @@ export function createAIClient(cfg: {
   llmFallbackModel: string;
 }): AIClient {
   const geminiModel = cfg.geminiModel?.trim() || 'gemini-3.5-flash-lite';
+
+  async function callGemini(model: string, system: string, user: string, opts: GenerateOptions, budgetMs: number) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.geminiApiKey)}`;
+    const maxTokens = opts.maxTokens ?? 220;
+    const { status, data } = await fetchJsonWithTimeout<{
+      candidates?: Array<{ finishReason?: string; content?: { parts?: Array<{ text?: string }> } }>;
+    }>(
+      url,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: system }] },
+          contents: [{ role: 'user', parts: [{ text: user }] }],
+          generationConfig: {
+            maxOutputTokens: maxTokens,
+            temperature: 0.2,
+            ...(opts.json ? { responseMimeType: 'application/json' } : {}),
+          },
+        }),
+      },
+      budgetMs
+    );
+    const candidate = data?.candidates?.[0];
+    const finishReason = candidate?.finishReason;
+    const text = candidate?.content?.parts?.[0]?.text?.trim();
+    return {
+      status,
+      text: text && (!finishReason || finishReason === 'STOP') ? text : null,
+    };
+  }
+
   return {
     async generateText(system, user, opts = {}) {
       const timeoutMs = opts.timeoutMs ?? 6000;
       const maxTokens = opts.maxTokens ?? 220;
+      const startedAt = Date.now();
 
       if (cfg.geminiApiKey) {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(cfg.geminiApiKey)}`;
-        const data = await fetchJsonWithTimeout<{
-          candidates?: Array<{ finishReason?: string; content?: { parts?: Array<{ text?: string }> } }>;
-        }>(
-          url,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              systemInstruction: { parts: [{ text: system }] },
-              contents: [{ role: 'user', parts: [{ text: user }] }],
-              generationConfig: {
-                maxOutputTokens: maxTokens,
-                temperature: 0.2,
-                ...(opts.json ? { responseMimeType: 'application/json' } : {}),
-              },
-            }),
-          },
-          timeoutMs
-        );
-        const candidate = data?.candidates?.[0];
-        const finishReason = candidate?.finishReason;
-        const text = candidate?.content?.parts?.[0]?.text?.trim();
-        if (text && (!finishReason || finishReason === 'STOP')) return text;
+        const primary = await callGemini(geminiModel, system, user, opts, timeoutMs);
+        if (primary.text) return primary.text;
+
+        const remainingMs = timeoutMs - (Date.now() - startedAt);
+        if (primary.status === 429 && geminiModel !== BACKUP_GEMINI_MODEL && remainingMs >= 500) {
+          const backup = await callGemini(BACKUP_GEMINI_MODEL, system, user, opts, remainingMs);
+          if (backup.text) return backup.text;
+        }
       }
 
       if (cfg.llmFallbackUrl && cfg.llmFallbackKey) {
-        const data = await fetchJsonWithTimeout<{
+        const { data } = await fetchJsonWithTimeout<{
           choices?: Array<{ finish_reason?: string; message?: { content?: string } }>;
         }>(
           cfg.llmFallbackUrl,

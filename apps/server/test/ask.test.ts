@@ -293,6 +293,18 @@ describe('Ask the match grounding & refusal', () => {
         .send({ question: 'How did Pandya bowl outside the powerplay?' });
       expect(bowlRes.status).toBe(200);
       expect(bowlRes.body.answer).toContain('H. Pandya: 1/0');
+
+      const centuryRes = await request(app)
+        .post(`/api/matches/${allRounderMatchId}/ask`)
+        .send({ question: 'How many centuries has Pandya scored?' });
+      expect(centuryRes.status).toBe(200);
+      expect(centuryRes.body.answer.toLowerCase()).toMatch(/cannot answer|recorded match data/);
+
+      const doingRes = await request(app)
+        .post(`/api/matches/${allRounderMatchId}/ask`)
+        .send({ question: 'How is the batting team doing right now?' });
+      expect(doingRes.status).toBe(200);
+      expect(doingRes.body.answer).toContain('Current score');
     } finally {
       await pool.query(`DELETE FROM matches WHERE id IN ($1, $2)`, [emptyMatchId, allRounderMatchId]);
     }

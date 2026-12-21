@@ -3,7 +3,7 @@ import { computeScorecard, type BallRow, type MatchScorecard } from '../domain/c
 import type { AIClient } from './aiClient.js';
 
 const OUT_OF_SCOPE_PATTERN =
-  /(weather|temperature|\brain(?:ing|y)?\b|forecast|pitch report|umpire|crowd|salary|career|2023|world cup|who will win|\bstock(?:s)?\b|crypto|politics|president|prime minister|movie|recipe)/i;
+  /(weather|temperature|\brain(?:ing|y)?\b|forecast|pitch report|umpire|crowd|salary|career|centur(?:y|ies)|hundreds|fifties|half-centur|all[- ]?time|records?|trophy|\bipl\b|\bodi\b|world cup|who will win|predict|biography|\bage\b|\bborn\b|net worth|\bstock(?:s)?\b|crypto|politics|president|prime minister|movie|recipe)/i;
 const ALLOWED_CRICKET_NUMBERS = new Set(['1', '2', '4', '6']);
 
 interface MatchRow {
@@ -178,7 +178,7 @@ function deterministicAnswer(question: string, snapshot: MatchSnapshot): string 
     return `Innings ${activeInn.innings} boundary count: ${totalFours} four(s) and ${totalSixes} six(es). Recent deliveries: ${recentLabels || 'none yet'}.`;
   }
 
-  if (/score|run\s*rate|overs/i.test(q)) {
+  if (/score|run\s*rate|overs|batting\s*team|how\s+(?:is|are)\s+.*doing|match\s+status|situation|summary/i.test(q)) {
     return `Current score (Innings ${activeInn.innings}): ${activeInn.runs}/${activeInn.wickets} in ${activeInn.overs} overs (Run Rate ${activeInn.runRate}).`;
   }
 

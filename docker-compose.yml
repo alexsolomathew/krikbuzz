@@ -91,7 +91,7 @@ services:
     command: ["node", "apps/server/dist/simulator.js"]
     environment:
       <<: *server-env
-      SIM_INTERVAL_MS: 2500
+      SIM_INTERVAL_MS: ${SIM_INTERVAL_MS:-2500}
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
