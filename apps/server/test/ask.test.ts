@@ -345,4 +345,44 @@ describe('Ask the match grounding & refusal', () => {
       await pool.query(`DELETE FROM matches WHERE id = $1`, [rolloverMatchId]);
     }
   });
+
+  it('handles "who would win", "top wiket scorer", and "who hit last six" accurately in deterministic fallback', async () => {
+    const matchId = 'test-ask-routing-fixes';
+    await pool.query(`DELETE FROM matches WHERE id = $1`, [matchId]);
+    await pool.query(
+      `INSERT INTO matches (id, title, team_a, team_b, overs_limit, status, current_cycle, current_innings, next_seq)
+       VALUES ($1, 'Routing Fixes Match', 'IND', 'AUS', 5, 'live', 1, 1, 2)`,
+      [matchId]
+    );
+    await pool.query(
+      `INSERT INTO balls (match_id, cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs, is_wicket, wicket_kind, dismissed_player, striker, non_striker, bowler)
+       VALUES
+       ($1, 1, 1, 1, 1, 1, true, 6, 0, 'none', 6, false, NULL, NULL, 'R. Sharma', 'Y. Jaiswal', 'M. Starc'),
+       ($1, 1, 2, 1, 1, 2, true, 0, 0, 'none', 0, true, 'bowled', 'R. Sharma', 'R. Sharma', 'Y. Jaiswal', 'M. Starc')`,
+      [matchId]
+    );
+
+    try {
+      const wouldWin = await request(app)
+        .post(`/api/matches/${matchId}/ask`)
+        .send({ question: 'who would win' });
+      expect(wouldWin.status).toBe(200);
+      expect(wouldWin.body.answer.toLowerCase()).toMatch(/cannot answer|recorded match data/);
+
+      const wiketScorer = await request(app)
+        .post(`/api/matches/${matchId}/ask`)
+        .send({ question: 'top wiket scorer' });
+      expect(wiketScorer.status).toBe(200);
+      expect(wiketScorer.body.answer).toContain('Leading bowler is M. Starc');
+      expect(wiketScorer.body.answer).toContain('1 wicket(s)');
+
+      const lastSix = await request(app)
+        .post(`/api/matches/${matchId}/ask`)
+        .send({ question: 'who hit last six' });
+      expect(lastSix.status).toBe(200);
+      expect(lastSix.body.answer).toContain('Last six was hit by R. Sharma off M. Starc');
+    } finally {
+      await pool.query(`DELETE FROM matches WHERE id = $1`, [matchId]);
+    }
+  });
 });

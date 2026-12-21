@@ -3,7 +3,7 @@ import { computeScorecard, type BallRow, type MatchScorecard } from '../domain/c
 import type { AIClient } from './aiClient.js';
 
 const OUT_OF_SCOPE_PATTERN =
-  /(weather|temperature|\brain(?:ing|y)?\b|forecast|pitch report|umpire|crowd|salary|career|centur(?:y|ies)|hundreds|fifties|half-centur|all[- ]?time|records?|trophy|\bipl\b|\bodi\b|world cup|who will win|predict|biography|\bage\b|\bborn\b|net worth|\bstock(?:s)?\b|crypto|politics|president|prime minister|movie|recipe)/i;
+  /(weather|temperature|\brain(?:ing|y)?\b|forecast|pitch report|umpire|crowd|salary|career|centur(?:y|ies)|hundreds|fifties|half-centur|all[- ]?time|records?|trophy|\bipl\b|\bodi\b|world cup|who(?:'s|s|\s+(?:will|would|is going to|gonna|might|could|should|can))?\s+(?:going to\s+)?win|\bwho['’]?ll\s+win\b|\bwho\s+wins\b|predict|biography|\bage\b|\bborn\b|net worth|\bstock(?:s)?\b|crypto|politics|president|prime minister|movie|recipe)/i;
 const ALLOWED_CRICKET_NUMBERS = new Set(['1', '2', '4', '6']);
 
 interface MatchRow {
@@ -42,12 +42,50 @@ export async function buildMatchSnapshot(pool: Pool, matchId: string) {
   const topScorer = [...allBatters].sort((a, b) => b.runs - a.runs || a.balls - b.balls)[0] ?? null;
   const topBowler = [...allBowlers].sort((a, b) => b.wickets - a.wickets || a.runs - b.runs)[0] ?? null;
 
+  const extractHighlights = (rows: BallRow[]) => {
+    const lastSixRow = [...rows].reverse().find((b) => b.runs_bat === 6);
+    const lastFourRow = [...rows].reverse().find((b) => b.runs_bat === 4);
+    const lastWicketRow = [...rows].reverse().find((b) => b.is_wicket);
+    return {
+      lastSix: lastSixRow
+        ? {
+            striker: lastSixRow.striker,
+            bowler: lastSixRow.bowler,
+            innings: lastSixRow.innings,
+            over: `${lastSixRow.over_num - 1}.${lastSixRow.ball_in_over}`,
+          }
+        : null,
+      lastFour: lastFourRow
+        ? {
+            striker: lastFourRow.striker,
+            bowler: lastFourRow.bowler,
+            innings: lastFourRow.innings,
+            over: `${lastFourRow.over_num - 1}.${lastFourRow.ball_in_over}`,
+          }
+        : null,
+      lastWicket: lastWicketRow
+        ? {
+            bowler: lastWicketRow.bowler,
+            dismissed: lastWicketRow.dismissed_player ?? lastWicketRow.striker,
+            wicketKind: lastWicketRow.wicket_kind ?? 'out',
+            innings: lastWicketRow.innings,
+            over: `${lastWicketRow.over_num - 1}.${lastWicketRow.ball_in_over}`,
+          }
+        : null,
+    };
+  };
+
+  const highlights = extractHighlights(ballsRes.rows);
+
   let previousCycle:
     | {
         cycle: number;
         scorecard: MatchScorecard;
         topScorer: typeof topScorer;
         topBowler: typeof topBowler;
+        lastSix: typeof highlights.lastSix;
+        lastFour: typeof highlights.lastFour;
+        lastWicket: typeof highlights.lastWicket;
         totalBallsRecorded: number;
       }
     | undefined;
@@ -68,11 +106,13 @@ export async function buildMatchSnapshot(pool: Pool, matchId: string) {
       const prevScorecard = computeScorecard(prevBallsRes.rows, m.overs_limit, prevCurrentInnings, prevTarget);
       const prevBatters = [...prevScorecard.innings1.batting, ...prevScorecard.innings2.batting];
       const prevBowlers = [...prevScorecard.innings1.bowling, ...prevScorecard.innings2.bowling];
+      const prevHighlights = extractHighlights(prevBallsRes.rows);
       previousCycle = {
         cycle: m.current_cycle - 1,
         scorecard: prevScorecard,
         topScorer: [...prevBatters].sort((a, b) => b.runs - a.runs || a.balls - b.balls)[0] ?? null,
         topBowler: [...prevBowlers].sort((a, b) => b.wickets - a.wickets || a.runs - b.runs)[0] ?? null,
+        ...prevHighlights,
         totalBallsRecorded: prevBallsRes.rows.length,
       };
     }
@@ -83,6 +123,7 @@ export async function buildMatchSnapshot(pool: Pool, matchId: string) {
     scorecard,
     topScorer,
     topBowler,
+    ...highlights,
     totalBallsRecorded: ballsRes.rows.length,
     ...(previousCycle ? { previousCycle } : {}),
   };
@@ -117,6 +158,9 @@ function deterministicAnswer(question: string, snapshot: MatchSnapshot): string 
         scorecard: snapshot.previousCycle.scorecard,
         topScorer: snapshot.previousCycle.topScorer,
         topBowler: snapshot.previousCycle.topBowler,
+        lastSix: snapshot.previousCycle.lastSix,
+        lastFour: snapshot.previousCycle.lastFour,
+        lastWicket: snapshot.previousCycle.lastWicket,
         totalBallsRecorded: snapshot.previousCycle.totalBallsRecorded,
       };
       return `New match cycle just started (0 balls bowled yet). From the previous cycle: ${deterministicAnswer(question, prevSnapshot)}`;
@@ -127,7 +171,12 @@ function deterministicAnswer(question: string, snapshot: MatchSnapshot): string 
     const b = snapshot.topScorer;
     return `Top scorer is ${b.name} with ${b.runs} runs off ${b.balls} balls (${b.fours}x4, ${b.sixes}x6).`;
   }
-  if (/top\s*bowler|most\s*wickets|best\s*bowler/i.test(q) && snapshot.topBowler) {
+  if (
+    /(?:top|best|leading|highest|most)\s*(?:bowler|wik?c?k?e?ts?|wkt(?:s)?)(?:\s*(?:taker|scorer|getter))?|who\s+(?:has|took|got)\s+(?:the\s+)?most\s+wik?c?k?e?ts?/i.test(
+      q
+    ) &&
+    snapshot.topBowler
+  ) {
     const bw = snapshot.topBowler;
     return `Leading bowler is ${bw.name} with ${bw.wickets} wicket(s) for ${bw.runs} runs in ${bw.overs} overs.`;
   }
@@ -168,6 +217,30 @@ function deterministicAnswer(question: string, snapshot: MatchSnapshot): string 
     return `Innings ${activeInn.innings} has ${activeInn.wickets} wicket(s) fallen so far (no wickets yet).`;
   }
 
+  if (/\b(?:last|latest|recent|previous)\s+six\b|\bwho\s+hit\s+(?:the\s+)?(?:last\s+)?six\b/i.test(q)) {
+    if (snapshot.lastSix) {
+      const s = snapshot.lastSix;
+      return `Last six was hit by ${s.striker} off ${s.bowler} (Innings ${s.innings}, ${s.over}).`;
+    }
+    return 'No six has been hit yet in this match cycle.';
+  }
+
+  if (/\b(?:last|latest|recent|previous)\s+four\b|\bwho\s+hit\s+(?:the\s+)?(?:last\s+)?four\b/i.test(q)) {
+    if (snapshot.lastFour) {
+      const f = snapshot.lastFour;
+      return `Last four was hit by ${f.striker} off ${f.bowler} (Innings ${f.innings}, ${f.over}).`;
+    }
+    return 'No four has been hit yet in this match cycle.';
+  }
+
+  if (/\b(?:last|latest|recent|previous)\s+wik?c?k?e?t\b|\bwho\s+took\s+(?:the\s+)?(?:last\s+)?wik?c?k?e?t\b/i.test(q)) {
+    if (snapshot.lastWicket) {
+      const w = snapshot.lastWicket;
+      return `Last wicket was ${w.dismissed} (${w.wicketKind}), taken by ${w.bowler} (Innings ${w.innings}, ${w.over}).`;
+    }
+    return 'No wickets have fallen yet in this match cycle.';
+  }
+
   if (/last ball|recent|four|six|boundar/i.test(q)) {
     const totalFours = activeInn.batting.reduce((s, b) => s + b.fours, 0);
     const totalSixes = activeInn.batting.reduce((s, b) => s + b.sixes, 0);
@@ -178,7 +251,7 @@ function deterministicAnswer(question: string, snapshot: MatchSnapshot): string 
     return `Innings ${activeInn.innings} boundary count: ${totalFours} four(s) and ${totalSixes} six(es). Recent deliveries: ${recentLabels || 'none yet'}.`;
   }
 
-  if (/score|run\s*rate|overs|batting\s*team|how\s+(?:is|are)\s+.*doing|match\s+status|situation|summary/i.test(q)) {
+  if (/\bscore\b|run\s*rate|overs|batting\s*team|how\s+(?:is|are)\s+.*doing|match\s+status|situation|summary/i.test(q)) {
     return `Current score (Innings ${activeInn.innings}): ${activeInn.runs}/${activeInn.wickets} in ${activeInn.overs} overs (Run Rate ${activeInn.runRate}).`;
   }
 
