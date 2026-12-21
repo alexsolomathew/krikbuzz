@@ -131,6 +131,44 @@ export async function buildMatchSnapshot(pool: Pool, matchId: string) {
 
 export type MatchSnapshot = NonNullable<Awaited<ReturnType<typeof buildMatchSnapshot>>>;
 
+function normalizeQuestionTypos(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/\bwh\s*o(?:is|s)\b/g, 'who is')
+    .replace(/\bwhos\b/g, 'who is')
+    .replace(/\bwik(?:e|i|c)?ts?\b|\bwckts?\b|\bwkts?\b|\bwiket\b/g, 'wicket')
+    .replace(/\bscrorer\b|\bsocrer\b|\bscoror\b|\bscorr\b/g, 'scorer')
+    .replace(/\bbolwer\b|\bbowlr\b|\bbwl(?:r|er)?\b/g, 'bowler')
+    .replace(/\bbating\b|\bbattng\b/g, 'batting')
+    .replace(/\bovrs?\b/g, 'overs')
+    .replace(/\brns\b/g, 'runs')
+    .replace(/\btrgt\b|\btargt\b/g, 'target')
+    .replace(/\bbounary\b|\bboundry\b|\bboundaris\b/g, 'boundary')
+    .replace(/\bwether\b|\bwheather\b|\bweathr\b/g, 'weather')
+    .replace(/\bpredcit\b|\bpredct\b/g, 'predict')
+    .replace(/\bcenturi(?:s|es)?\b|\bcentry\b|\bcentris\b/g, 'centuries')
+    .replace(/\bkholi\b|\bkohil\b|\bkohlee\b/g, 'kohli')
+    .replace(/\bshrma\b|\bsahrma\b|\bsharm\b/g, 'sharma')
+    .replace(/\bjaiswl\b|\bjaiswaal\b|\bjaiswll\b/g, 'jaiswal')
+    .replace(/\bstrac\b|\bstrak\b/g, 'starc')
+    .replace(/\bcumins\b|\bcmmins\b/g, 'cummins')
+    .replace(/\bhazlewod\b|\bhazzlewood\b/g, 'hazlewood');
+}
+
+function levenshtein(a: string, b: string): number {
+  if (Math.abs(a.length - b.length) > 2) return 99;
+  const dp = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
+  for (let i = 0; i <= a.length; i++) dp[i][0] = i;
+  for (let j = 0; j <= b.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  return dp[a.length][b.length];
+}
+
 function matchesPlayerName(questionLower: string, playerName: string): boolean {
   const full = playerName.toLowerCase();
   if (questionLower.includes(full)) return true;
@@ -139,12 +177,16 @@ function matchesPlayerName(questionLower: string, playerName: string): boolean {
   if (last.length >= 4) {
     const escaped = last.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     if (new RegExp(`\\b${escaped}\\b`, 'i').test(questionLower)) return true;
+    // Allow minor 1-2 character typos on player surnames
+    const tokens = questionLower.split(/[^a-z]+/).filter((t) => t.length >= 4);
+    const maxDist = last.length >= 6 ? 2 : 1;
+    if (tokens.some((tok) => levenshtein(tok, last) <= maxDist)) return true;
   }
   return false;
 }
 
 function deterministicAnswer(question: string, snapshot: MatchSnapshot): string {
-  const q = question.toLowerCase();
+  const q = normalizeQuestionTypos(question);
   const activeInn =
     snapshot.scorecard.currentInnings === 2 ? snapshot.scorecard.innings2 : snapshot.scorecard.innings1;
 
@@ -295,7 +337,8 @@ export async function answerMatchQuestion(
       '1. Never invent, extrapolate, or guess any number, player, or event not explicitly present in the JSON.',
       '2. If the JSON does not contain enough information to answer (e.g., weather, umpires, historical career stats, future predictions), reply: "I cannot answer that from the recorded match data."',
       '3. If totalBallsRecorded is 0 and previousCycle is present, answer from previousCycle and explicitly note that a new cycle just started.',
-      '4. Keep the answer concise (1-3 sentences).',
+      '4. Tolerate spelling mistakes and typos in the user question and interpret their intent.',
+      '5. Keep the answer concise (1-3 sentences).',
     ].join('\n');
 
     try {

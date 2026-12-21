@@ -381,6 +381,24 @@ describe('Ask the match grounding & refusal', () => {
         .send({ question: 'who hit last six' });
       expect(lastSix.status).toBe(200);
       expect(lastSix.body.answer).toContain('Last six was hit by R. Sharma off M. Starc');
+
+      const typoTop = await request(app)
+        .post(`/api/matches/${matchId}/ask`)
+        .send({ question: 'wh ois top scrorer' });
+      expect(typoTop.status).toBe(200);
+      expect(typoTop.body.answer).toContain('Top scorer is R. Sharma');
+
+      const typoWeather = await request(app)
+        .post(`/api/matches/${matchId}/ask`)
+        .send({ question: 'wether in adelaide?' });
+      expect(typoWeather.status).toBe(200);
+      expect(typoWeather.body.answer.toLowerCase()).toMatch(/cannot answer|recorded match data/);
+
+      const typoPlayer = await request(app)
+        .post(`/api/matches/${matchId}/ask`)
+        .send({ question: 'how many rns did shrma get' });
+      expect(typoPlayer.status).toBe(200);
+      expect(typoPlayer.body.answer).toContain('R. Sharma: 6 runs');
     } finally {
       await pool.query(`DELETE FROM matches WHERE id = $1`, [matchId]);
     }
