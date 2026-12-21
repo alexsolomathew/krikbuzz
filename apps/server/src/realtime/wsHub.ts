@@ -8,6 +8,7 @@ import type { BallRow, MatchScorecard } from '../domain/cricketEngine.js';
 
 const HEARTBEAT_INTERVAL_MS = 25_000;
 const MAX_BUFFERED_BYTES = 1_048_576;
+const MAX_PENDING_EVENTS = 200;
 const MAX_INT32 = 2_147_483_647;
 
 const BALL_SELECT_COLUMNS = `cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs,
@@ -20,6 +21,27 @@ const BALL_SELECT_COLUMNS = `cycle, seq, innings, over_num, ball_in_over, is_leg
 export function attachWebSocketHub(server: http.Server, pool: Pool, bus: EventBus): { close(): void } {
   const wss = new WebSocketServer({ noServer: true });
   const aliveMap = new WeakMap<WebSocket, boolean>();
+  const inflightGapQueries = new Map<string, Promise<BallRow[]>>();
+
+  // Single-flight coalescing so 1,000 sockets hitting the same dropped seq trigger only 1 DB query
+  const fetchGapBalls = (matchId: string, fromSeq: number, toSeq: number): Promise<BallRow[]> => {
+    const key = `${matchId}:${fromSeq}:${toSeq}`;
+    const existing = inflightGapQueries.get(key);
+    if (existing) return existing;
+
+    const promise = pool
+      .query<BallRow>(
+        `SELECT ${BALL_SELECT_COLUMNS}
+         FROM balls WHERE match_id = $1 AND seq > $2 AND seq < $3 ORDER BY seq ASC`,
+        [matchId, fromSeq, toSeq]
+      )
+      .then((res) => res.rows)
+      .finally(() => {
+        inflightGapQueries.delete(key);
+      });
+    inflightGapQueries.set(key, promise);
+    return promise;
+  };
 
   const heartbeat = setInterval(() => {
     for (const client of wss.clients) {
@@ -64,12 +86,24 @@ export function attachWebSocketHub(server: http.Server, pool: Pool, bus: EventBu
     let sendQueue: Promise<void> = Promise.resolve();
     let pendingCount = 0;
 
-    const sendRawBall = (ball: BallRow, seq: number, scorecard?: MatchScorecard) => {
-      if (closed || ws.readyState !== WebSocket.OPEN) return;
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      liveBuffer.length = 0;
+      unsubscribe();
+    };
+
+    const canSend = (): boolean => {
+      if (closed || ws.readyState !== WebSocket.OPEN) return false;
       if (ws.bufferedAmount > MAX_BUFFERED_BYTES) {
         ws.terminate();
-        return;
+        return false;
       }
+      return true;
+    };
+
+    const sendRawBall = (ball: BallRow, seq: number, scorecard?: MatchScorecard) => {
+      if (!canSend()) return;
       if (seq <= lastSentSeq) return;
       lastSentSeq = seq;
       ws.send(
@@ -83,27 +117,22 @@ export function attachWebSocketHub(server: http.Server, pool: Pool, bus: EventBu
     };
 
     const sendEventAsync = async (ev: MatchEvent): Promise<void> => {
-      if (closed || ws.readyState !== WebSocket.OPEN) return;
-      if (ws.bufferedAmount > MAX_BUFFERED_BYTES) {
-        ws.terminate();
-        return;
-      }
+      if (!canSend()) return;
       if (ev.type === 'ball') {
         if (ev.seq <= lastSentSeq) return;
         // Self-heal dropped pub/sub balls directly from PostgreSQL for raw WS clients
         if (lastSentSeq > 0 && ev.seq > lastSentSeq + 1) {
           try {
-            const gapRes = await pool.query<BallRow>(
-              `SELECT ${BALL_SELECT_COLUMNS}
-               FROM balls WHERE match_id = $1 AND seq > $2 AND seq < $3 ORDER BY seq ASC`,
-              [matchId, lastSentSeq, ev.seq]
-            );
-            if (closed || ws.readyState !== WebSocket.OPEN) return;
-            for (const missed of gapRes.rows) {
+            const missedBalls = await fetchGapBalls(matchId, lastSentSeq, ev.seq);
+            if (!canSend()) return;
+            for (const missed of missedBalls) {
               sendRawBall(missed, missed.seq);
             }
           } catch (err) {
             console.error('[wsHub] gap self-heal query error:', err);
+            cleanup();
+            if (ws.readyState === WebSocket.OPEN) ws.close(1011, 'Gap recovery failed');
+            return;
           }
         }
         sendRawBall(ev.ball, ev.seq, ev.scorecard);
@@ -113,18 +142,20 @@ export function attachWebSocketHub(server: http.Server, pool: Pool, bus: EventBu
     };
 
     const sendEvent = (ev: MatchEvent) => {
+      if (closed || ws.readyState !== WebSocket.OPEN) return;
       // Fast synchronous path when no gap recovery is pending or triggered
       if (pendingCount === 0 && (ev.type !== 'ball' || lastSentSeq === 0 || ev.seq <= lastSentSeq + 1)) {
-        if (closed || ws.readyState !== WebSocket.OPEN) return;
-        if (ws.bufferedAmount > MAX_BUFFERED_BYTES) {
-          ws.terminate();
-          return;
-        }
+        if (!canSend()) return;
         if (ev.type === 'ball') {
           sendRawBall(ev.ball, ev.seq, ev.scorecard);
         } else {
           ws.send(JSON.stringify(ev));
         }
+        return;
+      }
+      if (pendingCount >= MAX_PENDING_EVENTS) {
+        cleanup();
+        ws.close(1011, 'Backpressure limit exceeded');
         return;
       }
       pendingCount += 1;
@@ -145,12 +176,6 @@ export function attachWebSocketHub(server: http.Server, pool: Pool, bus: EventBu
       }
     });
 
-    const cleanup = () => {
-      if (closed) return;
-      closed = true;
-      liveBuffer.length = 0;
-      unsubscribe();
-    };
     ws.on('close', cleanup);
     ws.on('error', cleanup);
 

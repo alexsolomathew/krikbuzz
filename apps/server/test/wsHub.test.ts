@@ -1,6 +1,6 @@
 import http from 'node:http';
 import WebSocket from 'ws';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createPool } from '../src/db/pool.js';
 import { runMigrationsAndSeed } from '../src/db/migrate.js';
 import { InMemoryEventBus } from '../src/realtime/eventBus.js';
@@ -269,6 +269,121 @@ describe('WebSocket Hub zero-gap replay', () => {
       expect(received).toEqual([1, 2, 3, 4, 5, 6]);
     } finally {
       await pool.query(`DELETE FROM matches WHERE id = $1`, [gapMatchId]);
+    }
+  });
+
+  it('coalesces concurrent gap-fill queries across sockets and closes with 1011 on gap-query error', async () => {
+    const coalesceMatchId = 'test-ws-gap-coalesce';
+    await pool.query(`DELETE FROM matches WHERE id = $1`, [coalesceMatchId]);
+    await pool.query(
+      `INSERT INTO matches (id, title, team_a, team_b, overs_limit, status, current_cycle, current_innings, target_runs, next_seq)
+       VALUES ($1, 'WS Gap Coalesce Test', 'IND', 'AUS', 5, 'live', 1, 1, NULL, 4)`,
+      [coalesceMatchId]
+    );
+    for (let seq = 1; seq <= 4; seq += 1) {
+      await pool.query(
+        `INSERT INTO balls (match_id, cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs, striker, non_striker, bowler)
+         VALUES ($1, 1, $2, 1, 1, $2, true, 1, 0, 'none', 1, 'R. Sharma', 'Y. Jaiswal', 'M. Starc')`,
+        [coalesceMatchId, seq]
+      );
+    }
+
+    const origQuery = pool.query.bind(pool);
+    let gapQueryCount = 0;
+    const querySpy = vi.spyOn(pool, 'query').mockImplementation((async (...args: unknown[]) => {
+      const sql = typeof args[0] === 'string' ? args[0] : '';
+      if (sql.includes('seq > $2 AND seq < $3')) {
+        gapQueryCount += 1;
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      }
+      return (origQuery as (...a: unknown[]) => Promise<unknown>)(...args);
+    }) as never);
+
+    try {
+      const connectClient = () => {
+        const received: number[] = [];
+        let readyResolve!: () => void;
+        let doneResolve!: () => void;
+        const ready = new Promise<void>((r) => (readyResolve = r));
+        const done = new Promise<void>((r) => (doneResolve = r));
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=${coalesceMatchId}&since=0`);
+        ws.on('message', (raw) => {
+          const msg = JSON.parse(raw.toString());
+          if (msg.type === 'ball') {
+            received.push(msg.seq);
+            if (received.length === 4) readyResolve();
+            if (msg.seq === 6) {
+              ws.close();
+              doneResolve();
+            }
+          }
+        });
+        return { received, ready, done };
+      };
+
+      const c1 = connectClient();
+      const c2 = connectClient();
+      await Promise.all([c1.ready, c2.ready]);
+
+      await origQuery(
+        `INSERT INTO balls (match_id, cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs, striker, non_striker, bowler)
+         VALUES ($1, 1, 5, 1, 1, 5, true, 4, 0, 'none', 4, 'R. Sharma', 'Y. Jaiswal', 'M. Starc')`,
+        [coalesceMatchId]
+      );
+      await bus.publish(coalesceMatchId, {
+        type: 'ball',
+        matchId: coalesceMatchId,
+        seq: 6,
+        ball: { seq: 6 } as never,
+      });
+
+      await Promise.all([c1.done, c2.done]);
+      expect(c1.received).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(c2.received).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(gapQueryCount).toBe(1);
+
+      // Now simulate a DB failure during gap fill: socket must close with 1011 and NOT deliver seq 6
+      querySpy.mockImplementation((async (...args: unknown[]) => {
+        const sql = typeof args[0] === 'string' ? args[0] : '';
+        if (sql.includes('seq > $2 AND seq < $3')) {
+          throw new Error('PG gap query failed');
+        }
+        return (origQuery as (...a: unknown[]) => Promise<unknown>)(...args);
+      }) as never);
+
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        const receivedOnErr: number[] = [];
+        const closeInfo = await new Promise<{ code: number; reason: string }>((resolve, reject) => {
+          const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=${coalesceMatchId}&since=0`);
+          let triggered = false;
+          ws.on('message', (raw) => {
+            const msg = JSON.parse(raw.toString());
+            if (msg.type === 'ball') {
+              receivedOnErr.push(msg.seq);
+              if (!triggered && receivedOnErr.length === 5) {
+                triggered = true;
+                void bus.publish(coalesceMatchId, {
+                  type: 'ball',
+                  matchId: coalesceMatchId,
+                  seq: 7,
+                  ball: { seq: 7 } as never,
+                });
+              }
+            }
+          });
+          ws.on('close', (code, reason) => resolve({ code, reason: reason.toString() }));
+          ws.on('error', reject);
+        });
+        expect(receivedOnErr).toEqual([1, 2, 3, 4, 5]);
+        expect(closeInfo.code).toBe(1011);
+        expect(closeInfo.reason).toBe('Gap recovery failed');
+      } finally {
+        errSpy.mockRestore();
+      }
+    } finally {
+      querySpy.mockRestore();
+      await pool.query(`DELETE FROM matches WHERE id = $1`, [coalesceMatchId]);
     }
   });
 });

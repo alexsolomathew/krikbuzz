@@ -246,7 +246,7 @@ npm test
 npm run build
 ```
 
-All **13 test files (66 tests)** run against real domain logic, PostgreSQL transactions, Redis Pub/Sub, and HTTP/WS contracts (`apps/server/test/*.test.ts`).
+All **13 test files (67 tests)** run against real domain logic, PostgreSQL transactions, Redis Pub/Sub, and HTTP/WS contracts (`apps/server/test/*.test.ts`).
 
 ### Load & Latency SLA Verification (Grafana k6)
 
