@@ -70,11 +70,11 @@ function deterministicAnswer(question: string, snapshot: MatchSnapshot): string 
   const activeInn =
     snapshot.scorecard.currentInnings === 2 ? snapshot.scorecard.innings2 : snapshot.scorecard.innings1;
 
-  if (snapshot.totalBallsRecorded === 0) {
-    return 'No balls have been bowled in the current match cycle yet, so match statistics are not available.';
-  }
   if (OUT_OF_SCOPE_PATTERN.test(q)) {
     return 'I cannot answer that from the recorded match data—only live ball-by-ball match statistics are available.';
+  }
+  if (snapshot.totalBallsRecorded === 0) {
+    return 'No balls have been bowled in the current match cycle yet, so match statistics are not available.';
   }
   if (/top\s*scorer|most\s*runs|highest\s*score/i.test(q) && snapshot.topScorer) {
     const b = snapshot.topScorer;
@@ -89,8 +89,8 @@ function deterministicAnswer(question: string, snapshot: MatchSnapshot): string 
   const allBowlers = [...snapshot.scorecard.innings1.bowling, ...snapshot.scorecard.innings2.bowling];
   const matchedBatter = allBatters.find((b) => matchesPlayerName(q, b.name));
   const matchedBowler = allBowlers.find((bw) => matchesPlayerName(q, bw.name));
-  const wantsBowling = /bowl|wicket|econ|over|conced/i.test(q);
-  const wantsBatting = /bat|run|score|four|six|strike|\bsr\b|dismiss|out/i.test(q);
+  const wantsBowling = /bowl|wicket|econ|\bover(?:s)?\b|conced/i.test(q);
+  const wantsBatting = /bat|run|score|four|six|strike|\bsr\b|dismiss|\bout\b/i.test(q);
 
   if (matchedBowler && (wantsBowling || !matchedBatter) && !(!wantsBowling && wantsBatting && matchedBatter)) {
     return `${matchedBowler.name}: ${matchedBowler.wickets}/${matchedBowler.runs} in ${matchedBowler.overs} overs (Econ ${matchedBowler.economy}).`;

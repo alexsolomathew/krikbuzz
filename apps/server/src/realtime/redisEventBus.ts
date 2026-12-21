@@ -13,7 +13,7 @@ export class RedisEventBus implements EventBus {
 
   constructor(redisUrl: string) {
     this.emitter.setMaxListeners(0);
-    this.pub = new Redis(redisUrl);
+    this.pub = new Redis(redisUrl, { commandTimeout: 2000 });
     this.sub = new Redis(redisUrl);
     this.pub.on('error', (err) => console.error('[redisEventBus]', err));
     this.sub.on('error', (err) => console.error('[redisEventBus]', err));

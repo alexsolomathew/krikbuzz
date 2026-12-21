@@ -57,12 +57,12 @@ export function createMatchesRouter(
 
     const ballsRes = await pool.query<BallRow>(
       `SELECT ${BALL_SELECT_COLUMNS}
-       FROM balls WHERE match_id = $1 AND cycle = $2 ORDER BY seq ASC`,
-      [m.id, m.current_cycle]
+       FROM balls WHERE match_id = $1 AND cycle = $2 AND seq <= $3 ORDER BY seq ASC`,
+      [m.id, m.current_cycle, m.next_seq]
     );
     const scorecard = computeScorecard(ballsRes.rows, m.overs_limit, m.current_innings, m.target_runs);
 
-    if (scorecardCache.size >= SCORECARD_CACHE_MAX) {
+    if (!scorecardCache.has(cacheKey) && scorecardCache.size >= SCORECARD_CACHE_MAX) {
       const oldestKey = scorecardCache.keys().next().value;
       if (oldestKey !== undefined) scorecardCache.delete(oldestKey);
     }

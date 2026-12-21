@@ -38,7 +38,7 @@ export function createAskRouter(
       if (rateLimiter) {
         const actor = req.user?.id ?? req.ip ?? 'anon';
         const allowed = await rateLimiter.allow(
-          `ratelimit:ask:${req.params.id}:${actor}`,
+          `ratelimit:ask:${actor}`,
           ASK_RATE_LIMIT,
           ASK_RATE_WINDOW_MS
         );

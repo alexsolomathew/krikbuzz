@@ -5,6 +5,7 @@ import { runMigrationsAndSeed } from '../src/db/migrate.js';
 import { InMemoryEventBus } from '../src/realtime/eventBus.js';
 import { createApp } from '../src/app.js';
 import { createAskRouter } from '../src/routes/ask.js';
+import { signToken } from '../src/services/authService.js';
 import { InMemoryRateLimiter } from '../src/services/rateLimitService.js';
 
 const dbUrl = process.env.DATABASE_URL ?? 'postgres://krikbuzz:krikbuzz@localhost:5432/krikbuzz';
@@ -199,20 +200,82 @@ describe('Ask the match grounding & refusal', () => {
       pool,
       bus,
       jwtSecret: SECRET,
-      extraRouters: (a) => a.use('/api/matches', createAskRouter(pool, undefined, limiter)),
+      extraRouters: (a) => a.use('/api/matches', createAskRouter(pool, undefined, limiter, SECRET)),
     });
 
+    // Rotating :id segments must NOT bypass the actor-scoped rate limit (ratelimit:ask:<actor>)
     for (let i = 0; i < 10; i += 1) {
       const res = await request(limitedApp)
-        .post(`/api/matches/${TEST_MATCH_ID}/ask`)
+        .post(`/api/matches/${i === 0 ? TEST_MATCH_ID : `fake-match-${i}`}/ask`)
+        .set('X-Forwarded-For', '203.0.113.10')
         .send({ question: 'What is the score?' });
       expect(res.status).toBe(200);
     }
 
     const blocked = await request(limitedApp)
       .post(`/api/matches/${TEST_MATCH_ID}/ask`)
+      .set('X-Forwarded-For', '203.0.113.10')
       .send({ question: 'What is the score?' });
     expect(blocked.status).toBe(429);
     expect(blocked.body.error).toBe('Rate limit exceeded for Ask the Match. Please wait a minute.');
+
+    // Different forwarded IP (trust proxy = 1) gets its own quota
+    const otherIp = await request(limitedApp)
+      .post(`/api/matches/${TEST_MATCH_ID}/ask`)
+      .set('X-Forwarded-For', '203.0.113.11')
+      .send({ question: 'What is the score?' });
+    expect(otherIp.status).toBe(200);
+
+    // Authenticated Bearer user gets a separate req.user.id bucket even from the blocked IP
+    const userToken = signToken({ id: 'fan-rate-test', email: 'fan@test.local', name: 'Fan', role: 'fan' }, SECRET);
+    const authed = await request(limitedApp)
+      .post(`/api/matches/${TEST_MATCH_ID}/ask`)
+      .set('X-Forwarded-For', '203.0.113.10')
+      .set('Authorization', `Bearer ${userToken}`)
+      .send({ question: 'What is the score?' });
+    expect(authed.status).toBe(200);
+  });
+
+  it('refuses out-of-scope questions even at 0 balls and uses word boundaries for all-rounder clues', async () => {
+    const emptyMatchId = 'test-ask-empty';
+    const allRounderMatchId = 'test-ask-allrounder';
+    await pool.query(`DELETE FROM matches WHERE id IN ($1, $2)`, [emptyMatchId, allRounderMatchId]);
+    await pool.query(
+      `INSERT INTO matches (id, title, team_a, team_b, overs_limit, status, current_cycle, current_innings, next_seq)
+       VALUES ($1, 'Empty Match', 'IND', 'AUS', 5, 'live', 1, 1, 0),
+              ($2, 'Allrounder Match', 'IND', 'AUS', 5, 'live', 1, 2, 2)`,
+      [emptyMatchId, allRounderMatchId]
+    );
+    await pool.query(
+      `INSERT INTO balls (match_id, cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs, is_wicket, wicket_kind, dismissed_player, striker, non_striker, bowler)
+       VALUES
+       ($1, 1, 1, 1, 1, 1, true, 6, 0, 'none', 6, false, NULL, NULL, 'H. Pandya', 'R. Jadeja', 'M. Starc'),
+       ($1, 1, 2, 2, 1, 1, true, 0, 0, 'none', 0, true, 'bowled', 'T. Head', 'T. Head', 'M. Marsh', 'H. Pandya')`,
+      [allRounderMatchId]
+    );
+
+    try {
+      const rainEmpty = await request(app)
+        .post(`/api/matches/${emptyMatchId}/ask`)
+        .send({ question: 'Will it rain today?' });
+      expect(rainEmpty.status).toBe(200);
+      expect(rainEmpty.body.answer.toLowerCase()).toMatch(/cannot answer|recorded match data/);
+
+      // "overall" contains "over" — must NOT falsely trigger wantsBowling
+      const overallBat = await request(app)
+        .post(`/api/matches/${allRounderMatchId}/ask`)
+        .send({ question: 'How did Pandya do overall?' });
+      expect(overallBat.status).toBe(200);
+      expect(overallBat.body.answer).toContain('H. Pandya: 6 runs');
+
+      // "outside" contains "out" — must NOT falsely trigger wantsBatting when bowling keyword is present
+      const bowlRes = await request(app)
+        .post(`/api/matches/${allRounderMatchId}/ask`)
+        .send({ question: 'How did Pandya bowl outside the powerplay?' });
+      expect(bowlRes.status).toBe(200);
+      expect(bowlRes.body.answer).toContain('H. Pandya: 1/0');
+    } finally {
+      await pool.query(`DELETE FROM matches WHERE id IN ($1, $2)`, [emptyMatchId, allRounderMatchId]);
+    }
   });
 });

@@ -1,6 +1,27 @@
 import type { Pool } from 'pg';
 import { computeScorecard, planNextDelivery, type BallRow, type DeliveryOverride, type MatchScorecard } from '../domain/cricketEngine.js';
-import type { EventBus } from '../realtime/eventBus.js';
+import type { EventBus, MatchEvent } from '../realtime/eventBus.js';
+
+const PUBLISH_TIMEOUT_MS = 1500;
+
+async function publishWithTimeout(bus: EventBus, matchId: string, event: MatchEvent): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      bus.publish(matchId, event),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`bus.publish timed out after ${PUBLISH_TIMEOUT_MS}ms`)),
+          PUBLISH_TIMEOUT_MS
+        );
+      }),
+    ]);
+  } catch (err) {
+    console.error('[ballService] bus.publish error:', err);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 export interface EmitBallHooks {
   onOverCompleted?: (matchId: string, cycle: number, innings: number, overNum: number) => Promise<void>;
@@ -132,8 +153,9 @@ export async function emitBall(
     await client.query('COMMIT');
     inTransaction = false;
 
-    // Broadcast immediately (<50ms) with precomputed scorecard while advisory lock is still held
-    await bus.publish(matchId, { type: 'ball', matchId, seq: insertedBall.seq, ball: insertedBall, scorecard });
+    // Broadcast immediately (<50ms) with precomputed scorecard while advisory lock is still held;
+    // bound publish time so a stalled Redis connection cannot pin the advisory lock or PG client.
+    await publishWithTimeout(bus, matchId, { type: 'ball', matchId, seq: insertedBall.seq, ball: insertedBall, scorecard });
   } catch (err) {
     if (inTransaction) {
       try {

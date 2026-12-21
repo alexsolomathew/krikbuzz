@@ -20,6 +20,8 @@ export interface AppDependencies {
 /** Creates and configures the Express application with security middleware, core routes, and error handling. */
 export function createApp(deps: AppDependencies): Express {
   const app = express();
+  // Trust the single Caddy reverse proxy hop so req.ip reflects the client IP
+  app.set('trust proxy', 1);
   app.use(
     helmet({
       contentSecurityPolicy: {

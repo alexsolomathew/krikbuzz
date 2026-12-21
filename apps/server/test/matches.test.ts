@@ -211,6 +211,15 @@ describe('Matches & Simulate contract', () => {
       const first = await request(cacheApp).get('/api/matches');
       expect(first.status).toBe(200);
       expect(ballsQueriesForMatch()).toBe(1);
+      const matchBallQuery = querySpy.mock.calls.find(
+        (call) =>
+          typeof call[0] === 'string' &&
+          call[0].includes('FROM balls') &&
+          Array.isArray(call[1]) &&
+          call[1][0] === TEST_MATCH_ID
+      );
+      expect(String(matchBallQuery?.[0])).toContain('seq <= $3');
+      expect((matchBallQuery?.[1] as unknown[])?.[2]).toBe(12);
 
       querySpy.mockClear();
       const second = await request(cacheApp).get('/api/matches');
@@ -267,6 +276,45 @@ describe('Matches & Simulate contract', () => {
       expect(publishedSeqs).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     } finally {
       await pool.query(`DELETE FROM matches WHERE id = $1`, [orderMatchId]);
+    }
+  });
+
+  it('times out a stalled bus.publish cleanly so advisory lock and PG client are released', async () => {
+    const stallMatchId = 'test-publish-timeout';
+    await pool.query(`DELETE FROM matches WHERE id = $1`, [stallMatchId]);
+    await pool.query(
+      `INSERT INTO matches (id, title, team_a, team_b, overs_limit, status, current_cycle, current_innings, target_runs, next_seq)
+       VALUES ($1, 'Publish Timeout Test', 'IND', 'AUS', 5, 'live', 1, 1, NULL, 0)`,
+      [stallMatchId]
+    );
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const stallingBus = {
+      publish() {
+        return new Promise<void>(() => {});
+      },
+      subscribe() {
+        return () => {};
+      },
+      async close() {},
+    };
+
+    try {
+      const start = Date.now();
+      const res = await emitBall(pool, stallingBus, stallMatchId, { runs: 2 });
+      const elapsedMs = Date.now() - start;
+      expect(res.ball.seq).toBe(1);
+      expect(elapsedMs).toBeLessThan(3000);
+      expect(errSpy).toHaveBeenCalled();
+
+      // Advisory lock must be released so a subsequent emitBall succeeds quickly
+      const fastBus = new InMemoryEventBus();
+      const res2 = await emitBall(pool, fastBus, stallMatchId, { runs: 1 });
+      expect(res2.ball.seq).toBe(2);
+      await fastBus.close();
+    } finally {
+      errSpy.mockRestore();
+      await pool.query(`DELETE FROM matches WHERE id = $1`, [stallMatchId]);
     }
   });
 });
