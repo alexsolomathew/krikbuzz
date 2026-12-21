@@ -73,7 +73,7 @@ describe('Commentary & Innings Summary', () => {
     expect(events.some((e) => (e as { type: string }).type === 'ball_commentary')).toBe(true);
   });
 
-  it('uses AIClient only on high-signal balls and falls back on low-signal balls', async () => {
+  it('uses AIClient on every ball by default (mode=all) and skips low-signal balls in high-signal mode', async () => {
     const ai: AIClient = {
       generateText: vi.fn().mockResolvedValue('0.1 Starc beaten! Sharma cracks a boundary through cover.'),
     };
@@ -109,11 +109,55 @@ describe('Commentary & Innings Summary', () => {
       total_runs: 1,
     };
 
+    // Default mode ('all') calls AI even on routine 1-run deliveries
     await enqueueBallCommentary(pool, bus, TEST_MATCH_ID, singleBall, ai);
-    expect(ai.generateText).toHaveBeenCalledTimes(1);
+    expect(ai.generateText).toHaveBeenCalledTimes(2);
 
-    const row = await pool.query(`SELECT commentary FROM balls WHERE match_id = $1 AND seq = 2`, [TEST_MATCH_ID]);
-    expect(row.rows[0].commentary).toBe(generateFallbackCommentary(singleBall));
+    const aiRow = await pool.query(`SELECT commentary FROM balls WHERE match_id = $1 AND seq = 2`, [TEST_MATCH_ID]);
+    expect(aiRow.rows[0].commentary).toBe('0.1 Starc beaten! Sharma cracks a boundary through cover.');
+
+    // Explicit 'high-signal' mode skips AI on routine 1-run deliveries and persists deterministic fallback
+    await enqueueBallCommentary(pool, bus, TEST_MATCH_ID, singleBall, ai, 'high-signal');
+    expect(ai.generateText).toHaveBeenCalledTimes(2);
+
+    const fallbackRow = await pool.query(`SELECT commentary FROM balls WHERE match_id = $1 AND seq = 2`, [TEST_MATCH_ID]);
+    expect(fallbackRow.rows[0].commentary).toBe(generateFallbackCommentary(singleBall));
+  });
+
+  it('falls back immediately to deterministic commentary when AI returns null or throws', async () => {
+    const nullAi: AIClient = {
+      generateText: vi.fn().mockResolvedValue(null),
+    };
+    const throwingAi: AIClient = {
+      generateText: vi.fn().mockRejectedValue(new Error('LLM timeout')),
+    };
+    const singleBall: BallRow = {
+      seq: 2,
+      cycle: 1,
+      innings: 1,
+      over_num: 1,
+      ball_in_over: 2,
+      is_legal: true,
+      runs_bat: 1,
+      extras: 0,
+      extra_type: 'none',
+      total_runs: 1,
+      is_wicket: false,
+      wicket_kind: null,
+      dismissed_player: null,
+      striker: 'R. Sharma',
+      non_striker: 'Y. Jaiswal',
+      bowler: 'M. Starc',
+      commentary: null,
+    };
+
+    await enqueueBallCommentary(pool, bus, TEST_MATCH_ID, singleBall, nullAi);
+    const nullRow = await pool.query(`SELECT commentary FROM balls WHERE match_id = $1 AND seq = 2`, [TEST_MATCH_ID]);
+    expect(nullRow.rows[0].commentary).toBe(generateFallbackCommentary(singleBall));
+
+    await enqueueBallCommentary(pool, bus, TEST_MATCH_ID, singleBall, throwingAi);
+    const errRow = await pool.query(`SELECT commentary FROM balls WHERE match_id = $1 AND seq = 2`, [TEST_MATCH_ID]);
+    expect(errRow.rows[0].commentary).toBe(generateFallbackCommentary(singleBall));
   });
 
   it('publishes 3 grounded highlights at innings end', async () => {

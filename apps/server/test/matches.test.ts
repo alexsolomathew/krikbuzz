@@ -4,7 +4,7 @@ import { createPool } from '../src/db/pool.js';
 import { runMigrationsAndSeed } from '../src/db/migrate.js';
 import { InMemoryEventBus, type MatchEvent } from '../src/realtime/eventBus.js';
 import { createApp } from '../src/app.js';
-import type { EmitBallHooks } from '../src/services/ballService.js';
+import { emitBall, type EmitBallHooks } from '../src/services/ballService.js';
 
 const dbUrl = process.env.DATABASE_URL ?? 'postgres://krikbuzz:krikbuzz@localhost:5432/krikbuzz';
 const SECRET = 'test-secret-123456';
@@ -193,6 +193,80 @@ describe('Matches & Simulate contract', () => {
       unsubscribe();
       await hookBus.close();
       await pool.query(`DELETE FROM matches WHERE id = 'test-rollover'`);
+    }
+  });
+
+  it('caches GET /api/matches scorecards per match:cycle:nextSeq and invalidates on new ball', async () => {
+    const cacheApp = createApp({ pool, bus, jwtSecret: SECRET });
+    const querySpy = vi.spyOn(pool, 'query');
+    const ballsQueriesForMatch = () =>
+      querySpy.mock.calls.filter(
+        (call) =>
+          typeof call[0] === 'string' &&
+          call[0].includes('FROM balls') &&
+          Array.isArray(call[1]) &&
+          call[1][0] === TEST_MATCH_ID
+      ).length;
+    try {
+      const first = await request(cacheApp).get('/api/matches');
+      expect(first.status).toBe(200);
+      expect(ballsQueriesForMatch()).toBe(1);
+
+      querySpy.mockClear();
+      const second = await request(cacheApp).get('/api/matches');
+      expect(second.status).toBe(200);
+      expect(ballsQueriesForMatch()).toBe(0);
+
+      const simRes = await request(cacheApp)
+        .post(`/api/matches/${TEST_MATCH_ID}/simulate`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ runs: 4 });
+      expect(simRes.status).toBe(201);
+
+      querySpy.mockClear();
+      const third = await request(cacheApp).get('/api/matches');
+      expect(third.status).toBe(200);
+      expect(ballsQueriesForMatch()).toBe(1);
+      const updated = third.body.matches.find((m: { id: string }) => m.id === TEST_MATCH_ID);
+      expect(updated.nextSeq).toBe(13);
+      expect(updated.scorecard.innings1.runs).toBe(24);
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
+
+  it('publishes ball events strictly in seq order under concurrent emitBall calls with jittered publish latency', async () => {
+    const orderMatchId = 'test-publish-order';
+    await pool.query(`DELETE FROM matches WHERE id = $1`, [orderMatchId]);
+    await pool.query(
+      `INSERT INTO matches (id, title, team_a, team_b, overs_limit, status, current_cycle, current_innings, target_runs, next_seq)
+       VALUES ($1, 'Publish Order Test', 'IND', 'AUS', 5, 'live', 1, 1, NULL, 0)`,
+      [orderMatchId]
+    );
+
+    const publishedSeqs: number[] = [];
+    const delayedBus = {
+      async publish(_matchId: string, ev: MatchEvent) {
+        if (ev.type === 'ball') {
+          // Make earlier seqs slower so missing advisory lock would publish out of order
+          const delayMs = Math.max(0, (8 - ev.seq) * 15);
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          publishedSeqs.push(ev.seq);
+        }
+      },
+      subscribe() {
+        return () => {};
+      },
+      async close() {},
+    };
+
+    try {
+      await Promise.all(
+        Array.from({ length: 8 }, () => emitBall(pool, delayedBus, orderMatchId, { runs: 1 }))
+      );
+      expect(publishedSeqs).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    } finally {
+      await pool.query(`DELETE FROM matches WHERE id = $1`, [orderMatchId]);
     }
   });
 });

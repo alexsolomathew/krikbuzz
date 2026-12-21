@@ -37,6 +37,10 @@ export async function emitBall(
   hooks?: EmitBallHooks
 ): Promise<EmitBallResult> {
   const client = await pool.connect();
+  const lockKey = `emit:${matchId}`;
+  let lockHeld = false;
+  let inTransaction = false;
+  let releaseErr: Error | undefined;
   let insertedBall!: BallRow;
   let scorecard!: MatchScorecard;
   let cycle = 1;
@@ -45,7 +49,12 @@ export async function emitBall(
   let completedInningsNum = 1;
 
   try {
+    // Session-level advisory lock keeps commit order and bus.publish order identical across replicas
+    await client.query('SELECT pg_advisory_lock(hashtext($1))', [lockKey]);
+    lockHeld = true;
+
     await client.query('BEGIN');
+    inTransaction = true;
     const matchRes = await client.query(
       `SELECT id, team_a, team_b, overs_limit, current_cycle, current_innings, target_runs, next_seq
        FROM matches WHERE id = $1 FOR UPDATE`,
@@ -121,15 +130,30 @@ export async function emitBall(
     }
 
     await client.query('COMMIT');
+    inTransaction = false;
+
+    // Broadcast immediately (<50ms) with precomputed scorecard while advisory lock is still held
+    await bus.publish(matchId, { type: 'ball', matchId, seq: insertedBall.seq, ball: insertedBall, scorecard });
   } catch (err) {
-    await client.query('ROLLBACK');
+    if (inTransaction) {
+      try {
+        await client.query('ROLLBACK');
+      } catch (rollbackErr) {
+        console.error('[ballService] ROLLBACK error:', rollbackErr);
+      }
+    }
     throw err;
   } finally {
-    client.release();
+    if (lockHeld) {
+      try {
+        await client.query('SELECT pg_advisory_unlock(hashtext($1))', [lockKey]);
+      } catch (unlockErr) {
+        console.error('[ballService] pg_advisory_unlock error:', unlockErr);
+        releaseErr = unlockErr instanceof Error ? unlockErr : new Error(String(unlockErr));
+      }
+    }
+    client.release(releaseErr);
   }
-
-  // Broadcast immediately (<50ms) with precomputed scorecard (avoids client thundering herd)
-  await bus.publish(matchId, { type: 'ball', matchId, seq: insertedBall.seq, ball: insertedBall, scorecard });
 
   // Score completed over OR partial final over when innings ends early
   if ((completesOver || completesInnings) && hooks?.onOverCompleted) {

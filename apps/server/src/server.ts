@@ -35,14 +35,14 @@ async function main() {
     jwtSecret: cfg.jwtSecret,
     corsOrigins: cfg.corsOrigins,
     cookieSecure: cfg.cookieSecure,
-    ballHooks: createBallHooks(pool, bus, ai),
+    ballHooks: createBallHooks(pool, bus, ai, cfg.aiCommentaryMode),
     extraRouters: (expressApp) => {
       expressApp.use('/api/matches', createPredictionsRouter(pool, cfg.jwtSecret));
       expressApp.use(
         '/api/matches',
         createChatRouter(pool, bus, rateLimiter, cfg.jwtSecret, ai, cfg.moderationFailMode)
       );
-      expressApp.use('/api/matches', createAskRouter(pool, ai));
+      expressApp.use('/api/matches', createAskRouter(pool, ai, rateLimiter, cfg.jwtSecret));
       expressApp.use('/api/push', createPushRouter(pool, cfg.vapidPublicKey, cfg.jwtSecret));
     },
   });

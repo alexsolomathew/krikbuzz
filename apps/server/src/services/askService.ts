@@ -3,7 +3,7 @@ import { computeScorecard, type BallRow } from '../domain/cricketEngine.js';
 import type { AIClient } from './aiClient.js';
 
 const OUT_OF_SCOPE_PATTERN =
-  /(weather|temperature|pitch report|umpire|crowd|salary|career|2023|world cup|who will win)/i;
+  /(weather|temperature|\brain(?:ing|y)?\b|forecast|pitch report|umpire|crowd|salary|career|2023|world cup|who will win|\bstock(?:s)?\b|crypto|politics|president|prime minister|movie|recipe)/i;
 const ALLOWED_CRICKET_NUMBERS = new Set(['1', '2', '4', '6']);
 
 interface MatchRow {
@@ -53,6 +53,18 @@ export async function buildMatchSnapshot(pool: Pool, matchId: string) {
 
 export type MatchSnapshot = NonNullable<Awaited<ReturnType<typeof buildMatchSnapshot>>>;
 
+function matchesPlayerName(questionLower: string, playerName: string): boolean {
+  const full = playerName.toLowerCase();
+  if (questionLower.includes(full)) return true;
+  const parts = full.split(/\s+/).filter(Boolean);
+  const last = parts[parts.length - 1] ?? '';
+  if (last.length >= 4) {
+    const escaped = last.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`\\b${escaped}\\b`, 'i').test(questionLower)) return true;
+  }
+  return false;
+}
+
 function deterministicAnswer(question: string, snapshot: MatchSnapshot): string {
   const q = question.toLowerCase();
   const activeInn =
@@ -72,10 +84,58 @@ function deterministicAnswer(question: string, snapshot: MatchSnapshot): string 
     const bw = snapshot.topBowler;
     return `Leading bowler is ${bw.name} with ${bw.wickets} wicket(s) for ${bw.runs} runs in ${bw.overs} overs.`;
   }
-  if (/score|run\s*rate|overs|wickets/i.test(q)) {
+
+  const allBatters = [...snapshot.scorecard.innings1.batting, ...snapshot.scorecard.innings2.batting];
+  const allBowlers = [...snapshot.scorecard.innings1.bowling, ...snapshot.scorecard.innings2.bowling];
+  const matchedBatter = allBatters.find((b) => matchesPlayerName(q, b.name));
+  const matchedBowler = allBowlers.find((bw) => matchesPlayerName(q, bw.name));
+  const wantsBowling = /bowl|wicket|econ|over|conced/i.test(q);
+  const wantsBatting = /bat|run|score|four|six|strike|\bsr\b|dismiss|out/i.test(q);
+
+  if (matchedBowler && (wantsBowling || !matchedBatter) && !(!wantsBowling && wantsBatting && matchedBatter)) {
+    return `${matchedBowler.name}: ${matchedBowler.wickets}/${matchedBowler.runs} in ${matchedBowler.overs} overs (Econ ${matchedBowler.economy}).`;
+  }
+  if (matchedBatter) {
+    const status = matchedBatter.out ? `out (${matchedBatter.dismissal ?? 'out'})` : 'not out';
+    return `${matchedBatter.name}: ${matchedBatter.runs} runs off ${matchedBatter.balls} balls (${matchedBatter.fours}x4, ${matchedBatter.sixes}x6, SR ${matchedBatter.strikeRate}), ${status}.`;
+  }
+
+  if (/target|need|chase|win/i.test(q)) {
+    if (snapshot.scorecard.currentInnings === 2 && snapshot.scorecard.targetRuns !== null) {
+      if (snapshot.scorecard.resultText) {
+        return `Target was ${snapshot.scorecard.targetRuns}. ${snapshot.scorecard.resultText} (Innings 2: ${activeInn.runs}/${activeInn.wickets} in ${activeInn.overs} overs).`;
+      }
+      const remaining = Math.max(0, snapshot.scorecard.targetRuns - activeInn.runs);
+      return `Target is ${snapshot.scorecard.targetRuns}. ${remaining} run${remaining === 1 ? '' : 's'} needed (Innings 2: ${activeInn.runs}/${activeInn.wickets} in ${activeInn.overs} overs).`;
+    }
+    return 'Innings 1 is still in progress, so no target is set yet.';
+  }
+
+  if (/fall of wickets|fow|who got out|dismissed|wickets/i.test(q)) {
+    if (activeInn.fallOfWickets.length > 0) {
+      const fowText = activeInn.fallOfWickets
+        .map((w) => `${w.wicket}-${w.score} (${w.batter}, ${w.over})`)
+        .join(', ');
+      return `Innings ${activeInn.innings} (${activeInn.runs}/${activeInn.wickets} in ${activeInn.overs} overs) — Fall of wickets: ${fowText}.`;
+    }
+    return `Innings ${activeInn.innings} has ${activeInn.wickets} wicket(s) fallen so far (no wickets yet).`;
+  }
+
+  if (/last ball|recent|four|six|boundar/i.test(q)) {
+    const totalFours = activeInn.batting.reduce((s, b) => s + b.fours, 0);
+    const totalSixes = activeInn.batting.reduce((s, b) => s + b.sixes, 0);
+    const recentLabels = activeInn.recentBalls.map((b) => b.label).join(', ');
+    if (/last ball|recent/i.test(q)) {
+      return `Recent deliveries (Innings ${activeInn.innings}): ${recentLabels || 'none yet'}. Boundaries so far: ${totalFours} four(s) and ${totalSixes} six(es).`;
+    }
+    return `Innings ${activeInn.innings} boundary count: ${totalFours} four(s) and ${totalSixes} six(es). Recent deliveries: ${recentLabels || 'none yet'}.`;
+  }
+
+  if (/score|run\s*rate|overs/i.test(q)) {
     return `Current score (Innings ${activeInn.innings}): ${activeInn.runs}/${activeInn.wickets} in ${activeInn.overs} overs (Run Rate ${activeInn.runRate}).`;
   }
-  return 'I cannot answer that reliably from the recorded match data. Try asking about the current score, overs, run rate, top scorer, or leading bowler.';
+
+  return 'I cannot answer that reliably from the recorded match data. Try asking about the current score, overs, run rate, target, wickets, boundaries, a specific player, top scorer, or leading bowler.';
 }
 
 function isGroundedAnswer(reply: string, snapshot: MatchSnapshot): boolean {

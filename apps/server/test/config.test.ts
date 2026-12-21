@@ -86,5 +86,12 @@ describe('loadConfig', () => {
     expect(devEmpty.jwtSecret).toBe('dev-only-jwt-secret-key');
     expect(devEmpty.cookieSecure).toBe(false);
     expect(devEmpty.instanceId).toMatch(/^api-\d+$/);
+    expect(devEmpty.aiCommentaryMode).toBe('all');
+
+    const highSignalCfg = loadConfig({
+      JWT_SECRET: 'test-secret-key-at-least-16',
+      AI_COMMENTARY_MODE: 'high-signal',
+    });
+    expect(highSignalCfg.aiCommentaryMode).toBe('high-signal');
   });
 });

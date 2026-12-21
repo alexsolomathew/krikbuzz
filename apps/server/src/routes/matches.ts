@@ -1,13 +1,27 @@
 import { Router } from 'express';
 import type { Pool } from 'pg';
 import { z } from 'zod';
-import { computeScorecard, type BallRow } from '../domain/cricketEngine.js';
+import { computeScorecard, type BallRow, type MatchScorecard } from '../domain/cricketEngine.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import type { EventBus } from '../realtime/eventBus.js';
 import { emitBall, MatchNotFoundError, type EmitBallHooks } from '../services/ballService.js';
 
 const MAX_INT32 = 2_147_483_647;
+const SCORECARD_CACHE_MAX = 50;
+
+interface MatchListRow {
+  id: string;
+  title: string;
+  team_a: string;
+  team_b: string;
+  overs_limit: number;
+  status: string;
+  current_cycle: number;
+  current_innings: number;
+  target_runs: number | null;
+  next_seq: number;
+}
 
 const BALL_SELECT_COLUMNS = `cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs,
   is_wicket, wicket_kind, dismissed_player, striker, non_striker, bowler, commentary, created_at`;
@@ -30,19 +44,39 @@ export function createMatchesRouter(
   hooks?: EmitBallHooks
 ): Router {
   const router = Router();
+  const scorecardCache = new Map<string, MatchScorecard>();
+
+  const getCachedScorecard = async (m: MatchListRow): Promise<MatchScorecard> => {
+    const cacheKey = `${m.id}:${m.current_cycle}:${m.next_seq}`;
+    const cached = scorecardCache.get(cacheKey);
+    if (cached) {
+      scorecardCache.delete(cacheKey);
+      scorecardCache.set(cacheKey, cached);
+      return cached;
+    }
+
+    const ballsRes = await pool.query<BallRow>(
+      `SELECT ${BALL_SELECT_COLUMNS}
+       FROM balls WHERE match_id = $1 AND cycle = $2 ORDER BY seq ASC`,
+      [m.id, m.current_cycle]
+    );
+    const scorecard = computeScorecard(ballsRes.rows, m.overs_limit, m.current_innings, m.target_runs);
+
+    if (scorecardCache.size >= SCORECARD_CACHE_MAX) {
+      const oldestKey = scorecardCache.keys().next().value;
+      if (oldestKey !== undefined) scorecardCache.delete(oldestKey);
+    }
+    scorecardCache.set(cacheKey, scorecard);
+    return scorecard;
+  };
 
   router.get(
     '/',
     asyncHandler(async (_req, res) => {
-      const matchesRes = await pool.query(`SELECT * FROM matches ORDER BY id`);
+      const matchesRes = await pool.query<MatchListRow>(`SELECT * FROM matches ORDER BY id`);
       const matches = await Promise.all(
         matchesRes.rows.map(async (m) => {
-          const ballsRes = await pool.query<BallRow>(
-            `SELECT ${BALL_SELECT_COLUMNS}
-             FROM balls WHERE match_id = $1 AND cycle = $2 ORDER BY seq ASC`,
-            [m.id, m.current_cycle]
-          );
-          const scorecard = computeScorecard(ballsRes.rows, m.overs_limit, m.current_innings, m.target_runs);
+          const scorecard = await getCachedScorecard(m);
           return {
             id: m.id,
             title: m.title,

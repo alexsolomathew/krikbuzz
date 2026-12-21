@@ -5,7 +5,7 @@ import type { Pool } from 'pg';
 import type { EventBus } from './realtime/eventBus.js';
 import type { AIClient } from './services/aiClient.js';
 import type { EmitBallHooks } from './services/ballService.js';
-import { enqueueBallCommentary, enqueueInningsSummary } from './services/commentaryService.js';
+import { enqueueBallCommentary, enqueueInningsSummary, type CommentaryMode } from './services/commentaryService.js';
 import { scoreCompletedOver } from './services/predictionService.js';
 import { notifyWicketSubscribers } from './services/pushService.js';
 
@@ -34,12 +34,17 @@ export function loadOptionalRootEnv(): void {
 }
 
 /** Creates shared ball lifecycle hooks for over scoring, commentary, push alerts, and innings summaries. */
-export function createBallHooks(pool: Pool, bus: EventBus, ai?: AIClient): EmitBallHooks {
+export function createBallHooks(
+  pool: Pool,
+  bus: EventBus,
+  ai?: AIClient,
+  commentaryMode: CommentaryMode = 'all'
+): EmitBallHooks {
   return {
     onOverCompleted: (matchId, cycle, innings, overNum) =>
       scoreCompletedOver(pool, bus, matchId, cycle, innings, overNum),
     onBallCreated: (matchId, ball) => {
-      void enqueueBallCommentary(pool, bus, matchId, ball, ai).catch(console.error);
+      void enqueueBallCommentary(pool, bus, matchId, ball, ai, commentaryMode).catch(console.error);
       void notifyWicketSubscribers(pool, matchId, ball).catch(console.error);
     },
     onInningsCompleted: (matchId, cycle, innings) => {

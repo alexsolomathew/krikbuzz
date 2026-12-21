@@ -36,24 +36,27 @@ export function generateFallbackCommentary(b: BallRow): string {
   return `${overBall} ${b.striker} pushes ${b.bowler} for ${b.runs_bat} run${b.runs_bat > 1 ? 's' : ''}.`;
 }
 
+export type CommentaryMode = 'all' | 'high-signal';
+
 function isHighSignalBall(ball: BallRow): boolean {
   return ball.is_wicket || ball.runs_bat >= 4 || (ball.is_legal && ball.ball_in_over === 6);
 }
 
 /**
- * Asynchronously generates (for high-signal balls) or falls back to 1-line ball commentary,
- * persists it to `balls.commentary`, and broadcasts a `ball_commentary` event.
+ * Asynchronously generates (for all balls by default, or high-signal balls only when
+ * `mode === 'high-signal'`) or falls back to 1-line ball commentary, persists it to
+ * `balls.commentary`, and broadcasts a `ball_commentary` event.
  */
 export async function enqueueBallCommentary(
   pool: Pool,
   bus: EventBus,
   matchId: string,
   ball: BallRow,
-  ai?: AIClient
+  ai?: AIClient,
+  mode: CommentaryMode = 'all'
 ): Promise<void> {
   let commentary = '';
-  // Reserve LLM calls for high-signal balls (wickets, 4s, 6s, over-end) to stay well within free-tier RPM/RPD
-  if (ai && isHighSignalBall(ball)) {
+  if (ai && (mode === 'all' || isHighSignalBall(ball))) {
     const promptData = {
       over: `${ball.over_num - 1}.${ball.ball_in_over}`,
       bowler: ball.bowler,

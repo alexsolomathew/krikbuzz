@@ -13,6 +13,7 @@ export interface AppConfig {
   llmFallbackUrl: string;
   llmFallbackKey: string;
   llmFallbackModel: string;
+  aiCommentaryMode: 'all' | 'high-signal';
   simIntervalMs: number;
   instanceId: string;
   vapidPublicKey: string;
@@ -52,6 +53,7 @@ const envSchema = z.object({
   LLM_FALLBACK_URL: z.string().default(''),
   LLM_FALLBACK_KEY: z.string().default(''),
   LLM_FALLBACK_MODEL: z.string().default('llama-3.1-8b-instant'),
+  AI_COMMENTARY_MODE: z.enum(['all', 'high-signal']).default('all'),
   SIM_INTERVAL_MS: z.coerce.number().int().min(500).max(3000).default(2500),
   INSTANCE_ID: z.string().optional(),
   HOSTNAME: z.string().optional(),
@@ -104,6 +106,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     llmFallbackUrl: parsed.LLM_FALLBACK_URL,
     llmFallbackKey: parsed.LLM_FALLBACK_KEY,
     llmFallbackModel: parsed.LLM_FALLBACK_MODEL,
+    aiCommentaryMode: parsed.AI_COMMENTARY_MODE,
     simIntervalMs: parsed.SIM_INTERVAL_MS,
     instanceId: parsed.INSTANCE_ID || parsed.HOSTNAME || `api-${process.pid}`,
     vapidPublicKey: parsed.VAPID_PUBLIC_KEY,

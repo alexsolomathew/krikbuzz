@@ -5,6 +5,7 @@ import { runMigrationsAndSeed } from '../src/db/migrate.js';
 import { InMemoryEventBus } from '../src/realtime/eventBus.js';
 import { createApp } from '../src/app.js';
 import { createAskRouter } from '../src/routes/ask.js';
+import { InMemoryRateLimiter } from '../src/services/rateLimitService.js';
 
 const dbUrl = process.env.DATABASE_URL ?? 'postgres://krikbuzz:krikbuzz@localhost:5432/krikbuzz';
 const SECRET = 'test-secret-123456';
@@ -113,5 +114,105 @@ describe('Ask the match grounding & refusal', () => {
       .post(`/api/matches/${TEST_MATCH_ID}/ask`)
       .send({ question: 'a' });
     expect(badRes.status).toBe(400);
+  });
+
+  it('routes specific batter/bowler lookups, target, wickets, boundaries, and rain out-of-scope refusal', async () => {
+    const batterRes = await request(app)
+      .post(`/api/matches/${TEST_MATCH_ID}/ask`)
+      .send({ question: 'How many runs has Sharma scored?' });
+    expect(batterRes.status).toBe(200);
+    expect(batterRes.body.grounded).toBe(true);
+    expect(batterRes.body.answer).toContain('R. Sharma');
+    expect(batterRes.body.answer).toContain('8');
+    expect(batterRes.body.answer).toContain('SR');
+
+    const bowlerRes = await request(app)
+      .post(`/api/matches/${TEST_MATCH_ID}/ask`)
+      .send({ question: 'How has Starc bowled so far?' });
+    expect(bowlerRes.status).toBe(200);
+    expect(bowlerRes.body.grounded).toBe(true);
+    expect(bowlerRes.body.answer).toContain('M. Starc');
+    expect(bowlerRes.body.answer).toContain('0.2');
+
+    const inn1TargetRes = await request(app)
+      .post(`/api/matches/${TEST_MATCH_ID}/ask`)
+      .send({ question: 'What is the target?' });
+    expect(inn1TargetRes.status).toBe(200);
+    expect(inn1TargetRes.body.answer).toContain('Innings 1 is still in progress');
+
+    const boundaryRes = await request(app)
+      .post(`/api/matches/${TEST_MATCH_ID}/ask`)
+      .send({ question: 'How many sixes have been hit?' });
+    expect(boundaryRes.status).toBe(200);
+    expect(boundaryRes.body.answer).toContain('1 six(es)');
+
+    const rainRes = await request(app)
+      .post(`/api/matches/${TEST_MATCH_ID}/ask`)
+      .send({ question: 'Is there rain expected today?' });
+    expect(rainRes.status).toBe(200);
+    expect(rainRes.body.answer.toLowerCase()).toMatch(/cannot answer|recorded match data/);
+
+    const chaseMatchId = 'test-ask-chase';
+    await pool.query(`DELETE FROM matches WHERE id = $1`, [chaseMatchId]);
+    await pool.query(
+      `INSERT INTO matches (id, title, team_a, team_b, overs_limit, status, current_cycle, current_innings, target_runs, next_seq)
+       VALUES ($1, 'Ask Chase Test', 'IND', 'AUS', 5, 'live', 1, 2, 20, 3)`,
+      [chaseMatchId]
+    );
+    await pool.query(
+      `INSERT INTO balls (match_id, cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs, is_wicket, wicket_kind, dismissed_player, striker, non_striker, bowler)
+       VALUES
+       ($1, 1, 1, 1, 1, 1, true, 6, 0, 'none', 6, false, NULL, NULL, 'R. Sharma', 'Y. Jaiswal', 'M. Starc'),
+       ($1, 1, 2, 2, 1, 1, true, 4, 0, 'none', 4, false, NULL, NULL, 'T. Head', 'M. Marsh', 'J. Bumrah'),
+       ($1, 1, 3, 2, 1, 2, true, 0, 0, 'none', 0, true, 'bowled', 'T. Head', 'T. Head', 'M. Marsh', 'J. Bumrah')`,
+      [chaseMatchId]
+    );
+    try {
+      const targetRes = await request(app)
+        .post(`/api/matches/${chaseMatchId}/ask`)
+        .send({ question: 'How many runs needed to win?' });
+      expect(targetRes.status).toBe(200);
+      expect(targetRes.body.answer).toContain('20');
+      expect(targetRes.body.answer).toContain('16');
+
+      const wicketsRes = await request(app)
+        .post(`/api/matches/${chaseMatchId}/ask`)
+        .send({ question: 'What is the fall of wickets?' });
+      expect(wicketsRes.status).toBe(200);
+      expect(wicketsRes.body.answer).toContain('T. Head');
+      expect(wicketsRes.body.answer).toContain('1-4');
+
+      const headRes = await request(app)
+        .post(`/api/matches/${chaseMatchId}/ask`)
+        .send({ question: 'How did Head do?' });
+      expect(headRes.status).toBe(200);
+      expect(headRes.body.answer).toContain('T. Head');
+      expect(headRes.body.answer).toContain('out (bowled)');
+    } finally {
+      await pool.query(`DELETE FROM matches WHERE id = $1`, [chaseMatchId]);
+    }
+  });
+
+  it('enforces 10 requests per 60s rate limit when rateLimiter is configured', async () => {
+    const limiter = new InMemoryRateLimiter();
+    const limitedApp = createApp({
+      pool,
+      bus,
+      jwtSecret: SECRET,
+      extraRouters: (a) => a.use('/api/matches', createAskRouter(pool, undefined, limiter)),
+    });
+
+    for (let i = 0; i < 10; i += 1) {
+      const res = await request(limitedApp)
+        .post(`/api/matches/${TEST_MATCH_ID}/ask`)
+        .send({ question: 'What is the score?' });
+      expect(res.status).toBe(200);
+    }
+
+    const blocked = await request(limitedApp)
+      .post(`/api/matches/${TEST_MATCH_ID}/ask`)
+      .send({ question: 'What is the score?' });
+    expect(blocked.status).toBe(429);
+    expect(blocked.body.error).toBe('Rate limit exceeded for Ask the Match. Please wait a minute.');
   });
 });
