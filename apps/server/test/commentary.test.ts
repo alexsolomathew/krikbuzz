@@ -243,5 +243,19 @@ describe('Commentary & Innings Summary', () => {
       | { highlights: string[] }
       | undefined;
     expect(fallbackSummary?.highlights[0]).toContain('Innings 1 closed');
+
+    const arrayAi: AIClient = {
+      generateText: vi
+        .fn()
+        .mockResolvedValue(JSON.stringify(['Innings 1 ended at 5/0.', 'R. Sharma hit 5.', 'No wickets fell.'])),
+    };
+    const arrayEvents: unknown[] = [];
+    const unsub3 = bus.subscribe(TEST_MATCH_ID, (ev) => arrayEvents.push(ev));
+    await enqueueInningsSummary(pool, bus, TEST_MATCH_ID, 1, 1, arrayAi);
+    unsub3();
+    const arraySummary = arrayEvents.find((e) => (e as { type: string }).type === 'innings_summary') as
+      | { highlights: string[] }
+      | undefined;
+    expect(arraySummary?.highlights).toEqual(['Innings 1 ended at 5/0.', 'R. Sharma hit 5.', 'No wickets fell.']);
   });
 });

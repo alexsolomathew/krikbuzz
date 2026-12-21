@@ -44,7 +44,7 @@ export async function moderateWithLLM(
   const raw = await ai.generateText(
     'You are a strict live-sports chat moderator. Reply ONLY in JSON: {"allowed": boolean, "reason": string}. Block hate speech, slurs, threats, profanity, harassment, or spam.',
     `Message: ${JSON.stringify(text.trim())}`,
-    { json: true, maxTokens: 80, timeoutMs: 3000 }
+    { json: true, maxTokens: 120, timeoutMs: 5000 }
   );
   if (!raw) {
     if (failMode === 'strict') {

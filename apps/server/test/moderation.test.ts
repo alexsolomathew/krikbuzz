@@ -97,7 +97,7 @@ describe('createAIClient', () => {
     const out = await client.generateText('sys', 'usr', { json: true, maxTokens: 80 });
     expect(out).toBe('Clean response');
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(String(fetchMock.mock.calls[0][0])).toContain('generativelanguage.googleapis.com');
+    expect(String(fetchMock.mock.calls[0][0])).toContain('generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite');
   });
 
   it('falls back to OpenAI-compatible endpoint when Gemini fails', async () => {

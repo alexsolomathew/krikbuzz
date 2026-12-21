@@ -10,6 +10,7 @@ export interface AppConfig {
   seedFanPassword: string;
   moderationFailMode: 'local-fallback' | 'strict';
   geminiApiKey: string;
+  geminiModel: string;
   llmFallbackUrl: string;
   llmFallbackKey: string;
   llmFallbackModel: string;
@@ -50,6 +51,7 @@ const envSchema = z.object({
   SEED_FAN_PASSWORD: z.string().optional(),
   MODERATION_FAIL_MODE: z.enum(['local-fallback', 'strict']).default('local-fallback'),
   GEMINI_API_KEY: z.string().default(''),
+  GEMINI_MODEL: z.string().default('gemini-3.5-flash-lite'),
   LLM_FALLBACK_URL: z.string().default(''),
   LLM_FALLBACK_KEY: z.string().default(''),
   LLM_FALLBACK_MODEL: z.string().default('llama-3.1-8b-instant'),
@@ -103,6 +105,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     seedFanPassword,
     moderationFailMode: parsed.MODERATION_FAIL_MODE,
     geminiApiKey: parsed.GEMINI_API_KEY,
+    geminiModel: parsed.GEMINI_MODEL || 'gemini-3.5-flash-lite',
     llmFallbackUrl: parsed.LLM_FALLBACK_URL,
     llmFallbackKey: parsed.LLM_FALLBACK_KEY,
     llmFallbackModel: parsed.LLM_FALLBACK_MODEL,

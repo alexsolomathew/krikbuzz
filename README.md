@@ -129,7 +129,8 @@ All runtime variables are defined in [`.env.example`](.env.example), [`apps/serv
 | `SEED_ADMIN_PASSWORD` | `change-me-admin-12chars` | **Required `>= 12` chars** in `production`; used for `admin@krikbuzz.local`. |
 | `SEED_FAN_PASSWORD` | `change-me-fan-12chars` | **Required `>= 12` chars** in `production`; used for `fan@krikbuzz.local`. |
 | `MODERATION_FAIL_MODE` | `local-fallback` | `'local-fallback'` allows messages passing local deterministic checks when LLM moderation is unconfigured/unreachable; `'strict'` returns HTTP `503` if LLM moderation cannot complete. |
-| `GEMINI_API_KEY` | `""` (empty) | Optional Google Gemini (`gemini-2.5-flash`) key for live ball commentary, innings summaries, Ask the Match, and Stage-2 moderation. |
+| `GEMINI_API_KEY` | `""` (empty) | Optional Google Gemini key for live ball commentary, innings summaries, Ask the Match, and Stage-2 moderation. |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model ID used by `createAIClient`. |
 | `LLM_FALLBACK_URL` | `""` (empty) | Optional OpenAI-compatible chat completions URL (e.g., Groq) used if Gemini fails or is unset. |
 | `LLM_FALLBACK_KEY` | `""` (empty) | Bearer key for `LLM_FALLBACK_URL`. |
 | `LLM_FALLBACK_MODEL` | `llama-3.1-8b-instant` | Model ID sent to `LLM_FALLBACK_URL`. |

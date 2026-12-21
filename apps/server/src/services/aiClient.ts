@@ -37,17 +37,19 @@ async function fetchJsonWithTimeout<T>(url: string, init: RequestInit, timeoutMs
  */
 export function createAIClient(cfg: {
   geminiApiKey: string;
+  geminiModel?: string;
   llmFallbackUrl: string;
   llmFallbackKey: string;
   llmFallbackModel: string;
 }): AIClient {
+  const geminiModel = cfg.geminiModel?.trim() || 'gemini-3.5-flash-lite';
   return {
     async generateText(system, user, opts = {}) {
       const timeoutMs = opts.timeoutMs ?? 6000;
       const maxTokens = opts.maxTokens ?? 220;
 
       if (cfg.geminiApiKey) {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(cfg.geminiApiKey)}`;
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(cfg.geminiApiKey)}`;
         const data = await fetchJsonWithTimeout<{
           candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
         }>(

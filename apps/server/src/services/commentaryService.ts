@@ -130,9 +130,14 @@ export async function enqueueInningsSummary(
         { json: true, maxTokens: 180, timeoutMs: 5000 }
       );
       if (raw) {
-        const parsed = JSON.parse(stripJsonCodeFence(raw)) as { highlights?: unknown };
-        if (Array.isArray(parsed.highlights)) {
-          const clean = parsed.highlights
+        const parsed = JSON.parse(stripJsonCodeFence(raw)) as unknown;
+        const candidateList = Array.isArray(parsed)
+          ? parsed
+          : parsed && typeof parsed === 'object'
+          ? (parsed as { highlights?: unknown }).highlights
+          : undefined;
+        if (Array.isArray(candidateList)) {
+          const clean = candidateList
             .filter((h): h is string => typeof h === 'string' && h.trim().length > 0)
             .map((h) => h.trim());
           if (clean.length >= 3 && areHighlightsGrounded(clean.slice(0, 3), summaryData)) {
