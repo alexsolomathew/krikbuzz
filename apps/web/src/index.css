@@ -4,6 +4,15 @@
   color-scheme: dark;
 }
 
+body {
+  background-color: #050a12;
+  background-image:
+    radial-gradient(ellipse 80% 45% at 50% -10%, rgba(16, 185, 129, 0.16), transparent 65%),
+    radial-gradient(ellipse 60% 35% at 85% 15%, rgba(14, 165, 233, 0.08), transparent 60%);
+  background-attachment: fixed;
+  color: #f8fafc;
+}
+
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }

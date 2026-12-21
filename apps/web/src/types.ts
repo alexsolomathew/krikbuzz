@@ -23,6 +23,7 @@ export interface Ball {
   non_striker: string;
   bowler: string;
   commentary: string | null;
+  commentary_source?: 'ai' | 'template' | null;
 }
 
 export interface BattingEntry {

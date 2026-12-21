@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bell, LogIn, LogOut } from 'lucide-react';
+import { Bell, LogIn, LogOut, MessageSquare, Radio, Sparkles, Table2, Trophy } from 'lucide-react';
 import { api, ApiError } from './api/client';
 import { AskTab } from './components/AskTab';
 import { AuthModal } from './components/AuthModal';
@@ -12,12 +12,12 @@ import { useMatchSocket } from './hooks/useMatchSocket';
 import type { User } from './types';
 
 type TabId = 'feed' | 'scorecard' | 'predict' | 'chat' | 'ask';
-const TABS: Array<{ id: TabId; label: string }> = [
-  { id: 'feed', label: 'Live' },
-  { id: 'scorecard', label: 'Scorecard' },
-  { id: 'predict', label: 'Predict' },
-  { id: 'chat', label: 'Chat' },
-  { id: 'ask', label: 'Ask AI' },
+const TABS: Array<{ id: TabId; label: string; icon: typeof Radio }> = [
+  { id: 'feed', label: 'Live', icon: Radio },
+  { id: 'scorecard', label: 'Scorecard', icon: Table2 },
+  { id: 'predict', label: 'Predict', icon: Trophy },
+  { id: 'chat', label: 'Chat', icon: MessageSquare },
+  { id: 'ask', label: 'Ask AI', icon: Sparkles },
 ];
 
 export function App() {
@@ -154,31 +154,41 @@ export function App() {
         </div>
       </nav>
 
-      <div className="sticky top-0 z-20 space-y-2 bg-[#09111a]/95 pb-2 pt-1 backdrop-blur">
+      <div className="sticky top-0 z-20 space-y-2.5 bg-[#050a12]/90 pb-2.5 pt-1 backdrop-blur-md">
         <ScoreboardHeader match={match} connectionState={connectionState} offlineMeta={offlineMeta} />
 
-        <div role="tablist" aria-label="Match sections" className="grid grid-cols-5 gap-1 rounded-xl bg-slate-900 p-1">
-          {TABS.map((t, idx) => (
-            <button
-              key={t.id}
-              id={`tab-${t.id}`}
-              ref={(el) => {
-                tabRefs.current[idx] = el;
-              }}
-              role="tab"
-              type="button"
-              tabIndex={activeTab === t.id ? 0 : -1}
-              aria-selected={activeTab === t.id}
-              aria-controls={`panel-${t.id}`}
-              onClick={() => setActiveTab(t.id)}
-              onKeyDown={(e) => onTabKeyDown(e, idx)}
-              className={`rounded-lg py-2 text-xs font-bold transition ${
-                activeTab === t.id ? 'bg-emerald-500 text-slate-950' : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+        <div
+          role="tablist"
+          aria-label="Match sections"
+          className="grid grid-cols-5 gap-1 rounded-2xl border border-slate-800/80 bg-[#0b1422]/90 p-1 shadow-lg"
+        >
+          {TABS.map((t, idx) => {
+            const Icon = t.icon;
+            return (
+              <button
+                key={t.id}
+                id={`tab-${t.id}`}
+                ref={(el) => {
+                  tabRefs.current[idx] = el;
+                }}
+                role="tab"
+                type="button"
+                tabIndex={activeTab === t.id ? 0 : -1}
+                aria-selected={activeTab === t.id}
+                aria-controls={`panel-${t.id}`}
+                onClick={() => setActiveTab(t.id)}
+                onKeyDown={(e) => onTabKeyDown(e, idx)}
+                className={`inline-flex items-center justify-center gap-1 rounded-xl py-2 text-[11px] font-bold transition sm:gap-1.5 sm:text-xs ${
+                  activeTab === t.id
+                    ? 'bg-emerald-500 text-slate-950 shadow-md shadow-emerald-500/20'
+                    : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                }`}
+              >
+                <Icon className="hidden h-3.5 w-3.5 sm:inline-block" />
+                {t.label}
+              </button>
+            );
+          })}
         </div>
       </div>
 
