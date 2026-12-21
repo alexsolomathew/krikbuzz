@@ -56,6 +56,7 @@ export async function enqueueBallCommentary(
   mode: CommentaryMode = 'all'
 ): Promise<void> {
   let commentary = '';
+  let commentarySource: 'ai' | 'template' = 'template';
   if (ai && (mode === 'all' || isHighSignalBall(ball))) {
     const promptData = {
       over: `${ball.over_num - 1}.${ball.ball_in_over}`,
@@ -69,7 +70,7 @@ export async function enqueueBallCommentary(
     };
     try {
       const generated = await ai.generateText(
-        'Write exactly ONE crisp cricket commentary sentence (max 20 words) grounded strictly in the provided ball JSON. Never invent shot direction, fielders, pitch conditions, player stats, scores, or adjectives about stats not in the JSON.',
+        'Write ONE natural cricket commentary sentence (at most 15 words) grounded strictly in the provided ball JSON. Never mention zero extras or no wicket, and never invent shot direction, fielders, pitch conditions, player stats, scores, or adjectives about stats not in the JSON.',
         JSON.stringify(promptData),
         { maxTokens: 200, timeoutMs: 4000 }
       );
@@ -77,6 +78,7 @@ export async function enqueueBallCommentary(
         const normalized = generated.replace(/\s+/g, ' ').trim();
         if (normalized.length >= 12 && /[.!?]$/.test(normalized)) {
           commentary = normalized;
+          commentarySource = 'ai';
         }
       }
     } catch {
@@ -86,10 +88,16 @@ export async function enqueueBallCommentary(
 
   if (!commentary) {
     commentary = generateFallbackCommentary(ball);
+    commentarySource = 'template';
   }
 
-  await pool.query(`UPDATE balls SET commentary = $3 WHERE match_id = $1 AND seq = $2`, [matchId, ball.seq, commentary]);
-  await bus.publish(matchId, { type: 'ball_commentary', matchId, seq: ball.seq, commentary });
+  await pool.query(`UPDATE balls SET commentary = $3, commentary_source = $4 WHERE match_id = $1 AND seq = $2`, [
+    matchId,
+    ball.seq,
+    commentary,
+    commentarySource,
+  ]);
+  await bus.publish(matchId, { type: 'ball_commentary', matchId, seq: ball.seq, commentary, commentarySource });
 }
 
 /**

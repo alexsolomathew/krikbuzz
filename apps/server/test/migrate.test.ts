@@ -23,5 +23,10 @@ describe('runMigrationsAndSeed', () => {
     const emails = usersRes.rows.map((r) => `${r.email}:${r.role}`);
     expect(emails).toContain('admin@krikbuzz.local:admin');
     expect(emails).toContain('fan@krikbuzz.local:fan');
+
+    const colRes = await pool.query(
+      `SELECT column_name FROM information_schema.columns WHERE table_name = 'balls' AND column_name = 'commentary_source'`
+    );
+    expect(colRes.rows).toHaveLength(1);
   });
 });

@@ -68,8 +68,9 @@ describe('Commentary & Innings Summary', () => {
     await enqueueBallCommentary(pool, bus, TEST_MATCH_ID, ball);
     unsub();
 
-    const row = await pool.query(`SELECT commentary FROM balls WHERE match_id = $1 AND seq = 1`, [TEST_MATCH_ID]);
+    const row = await pool.query(`SELECT commentary, commentary_source FROM balls WHERE match_id = $1 AND seq = 1`, [TEST_MATCH_ID]);
     expect(row.rows[0].commentary).toContain('R. Sharma');
+    expect(row.rows[0].commentary_source).toBe('template');
     expect(events.some((e) => (e as { type: string }).type === 'ball_commentary')).toBe(true);
   });
 
@@ -113,15 +114,17 @@ describe('Commentary & Innings Summary', () => {
     await enqueueBallCommentary(pool, bus, TEST_MATCH_ID, singleBall, ai);
     expect(ai.generateText).toHaveBeenCalledTimes(2);
 
-    const aiRow = await pool.query(`SELECT commentary FROM balls WHERE match_id = $1 AND seq = 2`, [TEST_MATCH_ID]);
+    const aiRow = await pool.query(`SELECT commentary, commentary_source FROM balls WHERE match_id = $1 AND seq = 2`, [TEST_MATCH_ID]);
     expect(aiRow.rows[0].commentary).toBe('0.1 Starc beaten! Sharma cracks a boundary through cover.');
+    expect(aiRow.rows[0].commentary_source).toBe('ai');
 
     // Explicit 'high-signal' mode skips AI on routine 1-run deliveries and persists deterministic fallback
     await enqueueBallCommentary(pool, bus, TEST_MATCH_ID, singleBall, ai, 'high-signal');
     expect(ai.generateText).toHaveBeenCalledTimes(2);
 
-    const fallbackRow = await pool.query(`SELECT commentary FROM balls WHERE match_id = $1 AND seq = 2`, [TEST_MATCH_ID]);
+    const fallbackRow = await pool.query(`SELECT commentary, commentary_source FROM balls WHERE match_id = $1 AND seq = 2`, [TEST_MATCH_ID]);
     expect(fallbackRow.rows[0].commentary).toBe(generateFallbackCommentary(singleBall));
+    expect(fallbackRow.rows[0].commentary_source).toBe('template');
   });
 
   it('falls back immediately to deterministic commentary when AI returns null or throws', async () => {
@@ -163,8 +166,9 @@ describe('Commentary & Innings Summary', () => {
       generateText: vi.fn().mockResolvedValue('P. Cummins bowls'),
     };
     await enqueueBallCommentary(pool, bus, TEST_MATCH_ID, singleBall, clippedAi);
-    const clippedRow = await pool.query(`SELECT commentary FROM balls WHERE match_id = $1 AND seq = 2`, [TEST_MATCH_ID]);
+    const clippedRow = await pool.query(`SELECT commentary, commentary_source FROM balls WHERE match_id = $1 AND seq = 2`, [TEST_MATCH_ID]);
     expect(clippedRow.rows[0].commentary).toBe(generateFallbackCommentary(singleBall));
+    expect(clippedRow.rows[0].commentary_source).toBe('template');
   });
 
   it('publishes 3 grounded highlights at innings end', async () => {

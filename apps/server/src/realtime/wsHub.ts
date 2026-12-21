@@ -12,7 +12,7 @@ const MAX_PENDING_EVENTS = 200;
 const MAX_INT32 = 2_147_483_647;
 
 const BALL_SELECT_COLUMNS = `cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs,
-  is_wicket, wicket_kind, dismissed_player, striker, non_striker, bowler, commentary, created_at`;
+  is_wicket, wicket_kind, dismissed_player, striker, non_striker, bowler, commentary, commentary_source, created_at`;
 
 /**
  * Attaches the `/ws` WebSocket server to an HTTP server with zero-gap

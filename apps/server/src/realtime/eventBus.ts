@@ -3,7 +3,7 @@ import type { BallRow, MatchScorecard } from '../domain/cricketEngine.js';
 
 export type MatchEvent =
   | { type: 'ball'; matchId: string; seq: number; ball: BallRow; scorecard?: MatchScorecard }
-  | { type: 'ball_commentary'; matchId: string; seq: number; commentary: string }
+  | { type: 'ball_commentary'; matchId: string; seq: number; commentary: string; commentarySource?: 'ai' | 'template' }
   | {
       type: 'chat_message';
       matchId: string;

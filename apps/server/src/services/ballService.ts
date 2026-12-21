@@ -113,7 +113,7 @@ export async function emitBall(
          extra_type, total_runs, is_wicket, wicket_kind, dismissed_player, striker, non_striker, bowler
        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
        RETURNING cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras,
-                 extra_type, total_runs, is_wicket, wicket_kind, dismissed_player, striker, non_striker, bowler, commentary, created_at`,
+                 extra_type, total_runs, is_wicket, wicket_kind, dismissed_player, striker, non_striker, bowler, commentary, commentary_source, created_at`,
       [
         matchId, cycle, seq, plan.innings, plan.overNum, plan.ballInOver, plan.isLegal,
         plan.runsBat, plan.extras, plan.extraType, plan.totalRuns, plan.isWicket,

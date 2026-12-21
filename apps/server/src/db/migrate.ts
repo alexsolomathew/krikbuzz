@@ -28,9 +28,12 @@ export async function runMigrationsAndSeed(pool: Pool): Promise<void> {
   try {
     // Serialize concurrent container startups (api-1, api-2, simulator)
     await client.query('SELECT pg_advisory_lock(88421)');
-    const sqlPath = path.join(__dirname, 'migrations', '001_init.sql');
-    const sql = await fs.readFile(sqlPath, 'utf8');
-    await client.query(sql);
+    const migrationsDir = path.join(__dirname, 'migrations');
+    const migrationFiles = (await fs.readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
+    for (const file of migrationFiles) {
+      const sql = await fs.readFile(path.join(migrationsDir, file), 'utf8');
+      await client.query(sql);
+    }
 
     await client.query(
       `INSERT INTO matches (id, title, team_a, team_b, overs_limit, status)

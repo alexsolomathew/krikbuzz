@@ -18,6 +18,7 @@ export interface BallRow {
   non_striker: string;
   bowler: string;
   commentary: string | null;
+  commentary_source?: 'ai' | 'template' | null;
   created_at?: string;
 }
 
