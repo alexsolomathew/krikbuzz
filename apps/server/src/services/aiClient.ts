@@ -51,7 +51,7 @@ export function createAIClient(cfg: {
       if (cfg.geminiApiKey) {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(cfg.geminiApiKey)}`;
         const data = await fetchJsonWithTimeout<{
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          candidates?: Array<{ finishReason?: string; content?: { parts?: Array<{ text?: string }> } }>;
         }>(
           url,
           {
@@ -69,13 +69,15 @@ export function createAIClient(cfg: {
           },
           timeoutMs
         );
-        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-        if (text) return text;
+        const candidate = data?.candidates?.[0];
+        const finishReason = candidate?.finishReason;
+        const text = candidate?.content?.parts?.[0]?.text?.trim();
+        if (text && (!finishReason || finishReason === 'STOP')) return text;
       }
 
       if (cfg.llmFallbackUrl && cfg.llmFallbackKey) {
         const data = await fetchJsonWithTimeout<{
-          choices?: Array<{ message?: { content?: string } }>;
+          choices?: Array<{ finish_reason?: string; message?: { content?: string } }>;
         }>(
           cfg.llmFallbackUrl,
           {
@@ -97,8 +99,10 @@ export function createAIClient(cfg: {
           },
           timeoutMs
         );
-        const text = data?.choices?.[0]?.message?.content?.trim();
-        if (text) return text;
+        const choice = data?.choices?.[0];
+        const finishReason = choice?.finish_reason;
+        const text = choice?.message?.content?.trim();
+        if (text && (!finishReason || finishReason === 'stop')) return text;
       }
 
       return null;

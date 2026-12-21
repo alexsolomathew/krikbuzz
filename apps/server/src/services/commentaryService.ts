@@ -69,11 +69,16 @@ export async function enqueueBallCommentary(
     };
     try {
       const generated = await ai.generateText(
-        'Write exactly ONE crisp cricket commentary sentence (max 20 words) grounded strictly in the provided ball JSON. Never invent player stats, scores, or match context not in the JSON.',
+        'Write exactly ONE crisp cricket commentary sentence (max 20 words) grounded strictly in the provided ball JSON. Never invent shot direction, fielders, pitch conditions, player stats, scores, or adjectives about stats not in the JSON.',
         JSON.stringify(promptData),
         { maxTokens: 200, timeoutMs: 4000 }
       );
-      if (generated) commentary = generated.replace(/\s+/g, ' ').trim();
+      if (generated) {
+        const normalized = generated.replace(/\s+/g, ' ').trim();
+        if (normalized.length >= 12 && /[.!?]$/.test(normalized)) {
+          commentary = normalized;
+        }
+      }
     } catch {
       commentary = '';
     }

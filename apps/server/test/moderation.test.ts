@@ -98,6 +98,15 @@ describe('createAIClient', () => {
     expect(out).toBe('Clean response');
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(String(fetchMock.mock.calls[0][0])).toContain('generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite');
+
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: 'India is currently' }] } }],
+      }),
+    });
+    fetchMock.mockResolvedValueOnce({ ok: false });
+    expect(await client.generateText('sys', 'usr')).toBeNull();
   });
 
   it('falls back to OpenAI-compatible endpoint when Gemini fails', async () => {

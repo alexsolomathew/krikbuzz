@@ -231,13 +231,14 @@ export async function answerMatchQuestion(
         `MATCH_DATA:\n${JSON.stringify(snapshot)}\n\nQUESTION: ${question}`,
         { maxTokens: 300, timeoutMs: 5000 }
       );
-      if (llmReply && isGroundedAnswer(llmReply, snapshot)) {
+      const trimmedReply = llmReply?.replace(/\s+/g, ' ').trim();
+      if (trimmedReply && /[.!?]$/.test(trimmedReply) && isGroundedAnswer(trimmedReply, snapshot)) {
         const answer =
           snapshot.totalBallsRecorded === 0 &&
           snapshot.previousCycle &&
-          !/new\s+(?:match\s+)?cycle|previous\s+cycle/i.test(llmReply)
-            ? `New match cycle just started (0 balls bowled yet). From the previous cycle: ${llmReply}`
-            : llmReply;
+          !/new\s+(?:match\s+)?cycle|previous\s+cycle/i.test(trimmedReply)
+            ? `New match cycle just started (0 balls bowled yet). From the previous cycle: ${trimmedReply}`
+            : trimmedReply;
         return { answer, grounded: true };
       }
     } catch {

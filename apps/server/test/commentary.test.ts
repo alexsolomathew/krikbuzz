@@ -158,6 +158,13 @@ describe('Commentary & Innings Summary', () => {
     await enqueueBallCommentary(pool, bus, TEST_MATCH_ID, singleBall, throwingAi);
     const errRow = await pool.query(`SELECT commentary FROM balls WHERE match_id = $1 AND seq = 2`, [TEST_MATCH_ID]);
     expect(errRow.rows[0].commentary).toBe(generateFallbackCommentary(singleBall));
+
+    const clippedAi: AIClient = {
+      generateText: vi.fn().mockResolvedValue('P. Cummins bowls'),
+    };
+    await enqueueBallCommentary(pool, bus, TEST_MATCH_ID, singleBall, clippedAi);
+    const clippedRow = await pool.query(`SELECT commentary FROM balls WHERE match_id = $1 AND seq = 2`, [TEST_MATCH_ID]);
+    expect(clippedRow.rows[0].commentary).toBe(generateFallbackCommentary(singleBall));
   });
 
   it('publishes 3 grounded highlights at innings end', async () => {

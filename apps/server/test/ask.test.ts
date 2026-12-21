@@ -81,6 +81,25 @@ describe('Ask the match grounding & refusal', () => {
     // Must fall back to verified DB stats (8 runs), never return invented 142
     expect(res.body.answer).toContain('8');
     expect(res.body.answer).not.toContain('142');
+
+    const clippedAi = {
+      async generateText() {
+        return 'India is currently';
+      },
+    };
+    const clippedApp = createApp({
+      pool,
+      bus,
+      jwtSecret: SECRET,
+      extraRouters: (a) => a.use('/api/matches', createAskRouter(pool, clippedAi)),
+    });
+    const clippedRes = await request(clippedApp)
+      .post(`/api/matches/${TEST_MATCH_ID}/ask`)
+      .send({ question: 'Who is the top scorer?' });
+    expect(clippedRes.status).toBe(200);
+    expect(clippedRes.body.grounded).toBe(true);
+    expect(clippedRes.body.answer).toContain('R. Sharma');
+    expect(clippedRes.body.answer).toContain('8 runs');
   });
 
   it('accepts grounded LLM replies and handles unknown matches and invalid payloads', async () => {
