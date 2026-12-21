@@ -71,7 +71,7 @@ export async function enqueueBallCommentary(
       const generated = await ai.generateText(
         'Write exactly ONE crisp cricket commentary sentence (max 20 words) grounded strictly in the provided ball JSON. Never invent player stats, scores, or match context not in the JSON.',
         JSON.stringify(promptData),
-        { maxTokens: 60, timeoutMs: 4000 }
+        { maxTokens: 200, timeoutMs: 4000 }
       );
       if (generated) commentary = generated.replace(/\s+/g, ' ').trim();
     } catch {
@@ -127,7 +127,7 @@ export async function enqueueInningsSummary(
       const raw = await ai.generateText(
         'Return ONLY JSON {"highlights": [string, string, string]} summarizing this cricket innings in 3 short grounded bullets using ONLY numbers present in the JSON.',
         JSON.stringify(summaryData),
-        { json: true, maxTokens: 180, timeoutMs: 5000 }
+        { json: true, maxTokens: 400, timeoutMs: 5000 }
       );
       if (raw) {
         const parsed = JSON.parse(stripJsonCodeFence(raw)) as unknown;

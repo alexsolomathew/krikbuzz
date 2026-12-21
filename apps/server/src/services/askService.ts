@@ -229,7 +229,7 @@ export async function answerMatchQuestion(
       const llmReply = await ai.generateText(
         systemPrompt,
         `MATCH_DATA:\n${JSON.stringify(snapshot)}\n\nQUESTION: ${question}`,
-        { maxTokens: 160, timeoutMs: 5000 }
+        { maxTokens: 300, timeoutMs: 5000 }
       );
       if (llmReply && isGroundedAnswer(llmReply, snapshot)) {
         const answer =
