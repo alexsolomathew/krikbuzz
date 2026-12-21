@@ -1,9 +1,55 @@
 import crypto from 'node:crypto';
+import net from 'node:net';
 import type { Pool } from 'pg';
 import webpush from 'web-push';
 import type { BallRow } from '../domain/cricketEngine.js';
 
 let configured = false;
+
+/** Returns true only for HTTPS public endpoints without credentials, internal hostnames, or private IPs. */
+export function isSafePushEndpoint(urlStr: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(urlStr);
+  } catch {
+    return false;
+  }
+
+  if (parsed.protocol !== 'https:') return false;
+  if (parsed.username || parsed.password) return false;
+
+  const rawHost = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
+  if (!host) return false;
+
+  // Reject IPv6 literals (loopback, ULA, link-local, IPv4-mapped, etc.)
+  if (net.isIPv6(host) || host.includes(':')) return false;
+
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return false;
+  }
+
+  if (net.isIPv4(host)) {
+    const [a, b] = host.split('.').map(Number);
+    if (a === 0 || a === 10 || a === 127) return false;
+    if (a === 100 && b >= 64 && b <= 127) return false;
+    if (a === 169 && b === 254) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && b === 168) return false;
+    if (a >= 224) return false; // multicast + reserved
+    return true;
+  }
+
+  // Reject single-label internal hostnames (e.g. redis, postgres, api-1)
+  if (!host.includes('.')) return false;
+
+  return true;
+}
 
 /** Configures VAPID credentials for Web Push notifications when keys are present. */
 export function configureWebPush(cfg: { publicKey: string; privateKey: string; subject: string }): void {
@@ -41,6 +87,7 @@ export async function notifyWicketSubscribers(pool: Pool, matchId: string, ball:
 
   await Promise.allSettled(
     subs.rows.map(async (s) => {
+      if (!isSafePushEndpoint(s.endpoint)) return;
       try {
         await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, payload);
       } catch (err: unknown) {

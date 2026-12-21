@@ -3,7 +3,7 @@ import type { Pool } from 'pg';
 import { z } from 'zod';
 import { asyncHandler } from '../middleware/asyncHandler.js';
 import { optionalAuth } from '../middleware/auth.js';
-import { savePushSubscription } from '../services/pushService.js';
+import { isSafePushEndpoint, savePushSubscription } from '../services/pushService.js';
 
 const subSchema = z.object({
   endpoint: z.string().url(),
@@ -25,6 +25,10 @@ export function createPushRouter(pool: Pool, publicKey: string, jwtSecret: strin
       const parsed = subSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: 'Invalid push subscription' });
+        return;
+      }
+      if (!isSafePushEndpoint(parsed.data.endpoint)) {
+        res.status(400).json({ error: 'Invalid or disallowed push endpoint' });
         return;
       }
       await savePushSubscription(pool, parsed.data, req.user?.id);

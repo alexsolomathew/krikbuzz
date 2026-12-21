@@ -17,25 +17,33 @@ const loginSchema = z.object({
   password: z.string().min(1),
 });
 
-function setAuthCookie(res: Response, token: string): void {
-  res.cookie('kb_token', token, {
+function authCookieOptions(cookieSecure: boolean) {
+  return {
     httpOnly: true,
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    maxAge: 7 * 24 * 60 * 60 * 1000,
+    sameSite: 'lax' as const,
+    secure: cookieSecure,
     path: '/',
+  };
+}
+
+function setAuthCookie(res: Response, token: string, cookieSecure: boolean): void {
+  res.cookie('kb_token', token, {
+    ...authCookieOptions(cookieSecure),
+    maxAge: 7 * 24 * 60 * 60 * 1000,
   });
 }
 
-function sendAuthSession(res: Response, user: AuthUser, jwtSecret: string, status = 200): void {
+function sendAuthSession(res: Response, user: AuthUser, jwtSecret: string, cookieSecure: boolean, status = 200): void {
   const token = signToken(user, jwtSecret);
-  setAuthCookie(res, token);
+  setAuthCookie(res, token, cookieSecure);
   res.status(status).json({ token, user });
 }
 
 /** Creates the `/api/auth` router for signup, login, demo-fan, logout, and session lookup. */
-export function createAuthRouter(pool: Pool, jwtSecret: string): Router {
+export function createAuthRouter(pool: Pool, jwtSecret: string, cookieSecure?: boolean): Router {
   const router = Router();
+  const isCookieSecure =
+    cookieSecure ?? (process.env.NODE_ENV === 'production' && process.env.COOKIE_SECURE !== 'false');
 
   router.post(
     '/signup',
@@ -55,7 +63,7 @@ export function createAuthRouter(pool: Pool, jwtSecret: string): Router {
           [id, email, passwordHash, parsed.data.name]
         );
         const user: AuthUser = { id, email, name: parsed.data.name, role: 'fan' };
-        sendAuthSession(res, user, jwtSecret, 201);
+        sendAuthSession(res, user, jwtSecret, isCookieSecure, 201);
       } catch (err: unknown) {
         const code = (err as { code?: string })?.code;
         if (code === '23505') {
@@ -86,7 +94,7 @@ export function createAuthRouter(pool: Pool, jwtSecret: string): Router {
         return;
       }
       const user: AuthUser = { id: row.id, email: row.email, name: row.name, role: row.role };
-      sendAuthSession(res, user, jwtSecret);
+      sendAuthSession(res, user, jwtSecret, isCookieSecure);
     })
   );
 
@@ -102,12 +110,12 @@ export function createAuthRouter(pool: Pool, jwtSecret: string): Router {
         return;
       }
       const user: AuthUser = { id: row.id, email: row.email, name: row.name, role: row.role };
-      sendAuthSession(res, user, jwtSecret);
+      sendAuthSession(res, user, jwtSecret, isCookieSecure);
     })
   );
 
   router.post('/logout', (_req, res) => {
-    res.clearCookie('kb_token', { path: '/' });
+    res.clearCookie('kb_token', authCookieOptions(isCookieSecure));
     res.json({ ok: true });
   });
 

@@ -40,20 +40,26 @@ export function signToken(user: AuthUser, secret: string): string {
   return jwt.sign(
     { sub: user.id, email: user.email, name: user.name, role: user.role },
     secret,
-    { expiresIn: '7d' }
+    { expiresIn: '7d', algorithm: 'HS256' }
   );
 }
 
 /** Verifies a JWT and extracts the typed AuthUser claims. */
 export function verifyToken(token: string, secret: string): AuthUser {
-  const payload = jwt.verify(token, secret);
-  if (typeof payload === 'string' || !payload.sub || !payload.email || !payload.name) {
+  const payload = jwt.verify(token, secret, { algorithms: ['HS256'] });
+  if (
+    typeof payload === 'string' ||
+    typeof payload.sub !== 'string' ||
+    typeof payload.email !== 'string' ||
+    typeof payload.name !== 'string' ||
+    (payload.role !== 'admin' && payload.role !== 'fan')
+  ) {
     throw new Error('Invalid token payload');
   }
   return {
-    id: String(payload.sub),
-    email: String(payload.email),
-    name: String(payload.name),
-    role: payload.role === 'admin' ? 'admin' : 'fan',
+    id: payload.sub,
+    email: payload.email,
+    name: payload.name,
+    role: payload.role,
   };
 }

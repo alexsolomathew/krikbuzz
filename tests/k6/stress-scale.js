@@ -21,7 +21,8 @@ export default function () {
   const m = http.get(`${BASE_HTTP}/api/matches`);
   check(m, { 'matches ok': (r) => r.status === 200 });
 
-  ws.connect(`${BASE_WS}/ws?matchId=demo&since=0`, {}, (socket) => {
+  const res = ws.connect(`${BASE_WS}/ws?matchId=demo&since=0`, {}, (socket) => {
     socket.setTimeout(() => socket.close(), 10000);
   });
+  check(res, { 'ws connected 101': (r) => r && r.status === 101 });
 }

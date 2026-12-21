@@ -18,11 +18,15 @@ export interface AppConfig {
   vapidPublicKey: string;
   vapidPrivateKey: string;
   vapidSubject: string;
+  corsOrigins: string[];
+  cookieSecure: boolean;
 }
 
 const DISALLOWED_PROD_SECRETS = new Set([
   'dev-only-jwt-secret-key',
   'change-me-to-a-long-random-secret',
+  'change-me-admin-12chars',
+  'change-me-fan-12chars',
   'AdminPass123!',
   'FanPass123!',
 ]);
@@ -54,6 +58,8 @@ const envSchema = z.object({
   VAPID_PUBLIC_KEY: z.string().default(''),
   VAPID_PRIVATE_KEY: z.string().default(''),
   VAPID_SUBJECT: z.string().default('mailto:admin@krikbuzz.local'),
+  CORS_ORIGINS: z.string().optional(),
+  COOKIE_SECURE: z.enum(['true', 'false']).optional(),
 });
 
 /**
@@ -63,13 +69,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const parsed = envSchema.parse(env);
   const isProd = parsed.NODE_ENV === 'production';
 
-  const jwtSecret = parsed.JWT_SECRET ?? (isProd ? '' : 'dev-only-jwt-secret-key');
+  const jwtSecret = parsed.JWT_SECRET || (isProd ? '' : 'dev-only-jwt-secret-key');
   if (isProd && (jwtSecret.length < 32 || DISALLOWED_PROD_SECRETS.has(jwtSecret))) {
     throw new Error('JWT_SECRET must be explicitly set to a strong >=32 char secret in production');
   }
 
-  const seedAdminPassword = parsed.SEED_ADMIN_PASSWORD ?? (isProd ? '' : 'AdminPass123!');
-  const seedFanPassword = parsed.SEED_FAN_PASSWORD ?? (isProd ? '' : 'FanPass123!');
+  const seedAdminPassword = parsed.SEED_ADMIN_PASSWORD || (isProd ? '' : 'AdminPass123!');
+  const seedFanPassword = parsed.SEED_FAN_PASSWORD || (isProd ? '' : 'FanPass123!');
   if (isProd) {
     if (seedAdminPassword.length < 12 || DISALLOWED_PROD_SECRETS.has(seedAdminPassword)) {
       throw new Error('SEED_ADMIN_PASSWORD must be explicitly set (>=12 chars) in production');
@@ -78,6 +84,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       throw new Error('SEED_FAN_PASSWORD must be explicitly set (>=12 chars) in production');
     }
   }
+
+  const corsOrigins = (parsed.CORS_ORIGINS ?? '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+  const cookieSecure = parsed.COOKIE_SECURE !== undefined ? parsed.COOKIE_SECURE === 'true' : isProd;
 
   return {
     nodeEnv: parsed.NODE_ENV,
@@ -93,9 +105,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     llmFallbackKey: parsed.LLM_FALLBACK_KEY,
     llmFallbackModel: parsed.LLM_FALLBACK_MODEL,
     simIntervalMs: parsed.SIM_INTERVAL_MS,
-    instanceId: parsed.INSTANCE_ID ?? parsed.HOSTNAME ?? `api-${process.pid}`,
+    instanceId: parsed.INSTANCE_ID || parsed.HOSTNAME || `api-${process.pid}`,
     vapidPublicKey: parsed.VAPID_PUBLIC_KEY,
     vapidPrivateKey: parsed.VAPID_PRIVATE_KEY,
     vapidSubject: parsed.VAPID_SUBJECT,
+    corsOrigins,
+    cookieSecure,
   };
 }

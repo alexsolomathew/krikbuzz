@@ -1,4 +1,5 @@
 import express from 'express';
+import jwt from 'jsonwebtoken';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createPool } from '../src/db/pool.js';
@@ -33,6 +34,18 @@ describe('Auth service helpers', () => {
       role: 'admin',
     });
     expect(() => verifyToken(token, 'wrong-secret')).toThrow();
+
+    const badRoleToken = jwt.sign(
+      { sub: 'u-2', email: 'x@example.com', name: 'X', role: 'superadmin' },
+      SECRET,
+      { algorithm: 'HS256' }
+    );
+    expect(() => verifyToken(badRoleToken, SECRET)).toThrow(/Invalid token payload/);
+
+    const missingSub = jwt.sign({ email: 'x@example.com', name: 'X', role: 'fan' }, SECRET, {
+      algorithm: 'HS256',
+    });
+    expect(() => verifyToken(missingSub, SECRET)).toThrow(/Invalid token payload/);
   });
 });
 

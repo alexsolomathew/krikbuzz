@@ -8,6 +8,7 @@ import type { BallRow } from '../domain/cricketEngine.js';
 
 const HEARTBEAT_INTERVAL_MS = 25_000;
 const MAX_BUFFERED_BYTES = 1_048_576;
+const MAX_INT32 = 2_147_483_647;
 
 const BALL_SELECT_COLUMNS = `cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs,
   is_wicket, wicket_kind, dismissed_player, striker, non_striker, bowler, commentary, created_at`;
@@ -27,7 +28,9 @@ export function attachWebSocketHub(server: http.Server, pool: Pool, bus: EventBu
         continue;
       }
       aliveMap.set(client, false);
-      client.ping();
+      if (client.readyState === WebSocket.OPEN) {
+        client.ping();
+      }
     }
   }, HEARTBEAT_INTERVAL_MS);
 
@@ -50,7 +53,8 @@ export function attachWebSocketHub(server: http.Server, pool: Pool, bus: EventBu
 
     const matchId = parsedUrl.searchParams.get('matchId') ?? 'demo';
     const sinceParam = Number(parsedUrl.searchParams.get('since') ?? '0');
-    const since = Number.isFinite(sinceParam) && sinceParam > 0 ? Math.floor(sinceParam) : 0;
+    const since =
+      Number.isFinite(sinceParam) && sinceParam > 0 ? Math.min(MAX_INT32, Math.floor(sinceParam)) : 0;
 
     // Subscribe BEFORE any DB await so no live event or cycle transition is ever missed.
     let closed = false;

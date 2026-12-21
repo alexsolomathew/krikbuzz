@@ -46,5 +46,45 @@ describe('loadConfig', () => {
         SEED_FAN_PASSWORD: 'StrongFanPassword!123',
       })
     ).toThrow(/SIM_INTERVAL_MS/);
+
+    const baseProd = {
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgres://user:pass@localhost:5432/krikbuzz',
+      REDIS_URL: 'redis://localhost:6379',
+      JWT_SECRET: 'a-very-long-production-jwt-secret-32chars',
+      SEED_ADMIN_PASSWORD: 'StrongAdminPassword!123',
+      SEED_FAN_PASSWORD: 'StrongFanPassword!123',
+    };
+
+    for (const badAdmin of ['', 'short', 'AdminPass123!', 'change-me-admin-12chars']) {
+      expect(() => loadConfig({ ...baseProd, SEED_ADMIN_PASSWORD: badAdmin }), badAdmin).toThrow(
+        /SEED_ADMIN_PASSWORD/
+      );
+    }
+    for (const badFan of ['', 'short', 'FanPass123!', 'change-me-fan-12chars']) {
+      expect(() => loadConfig({ ...baseProd, SEED_FAN_PASSWORD: badFan }), badFan).toThrow(
+        /SEED_FAN_PASSWORD/
+      );
+    }
+
+    const parsedProd = loadConfig({
+      ...baseProd,
+      CORS_ORIGINS: 'https://app.example.com, https://admin.example.com ',
+      COOKIE_SECURE: 'false',
+      INSTANCE_ID: '',
+      HOSTNAME: 'pod-1',
+    });
+    expect(parsedProd.corsOrigins).toEqual(['https://app.example.com', 'https://admin.example.com']);
+    expect(parsedProd.cookieSecure).toBe(false);
+    expect(parsedProd.instanceId).toBe('pod-1');
+
+    const devEmpty = loadConfig({
+      JWT_SECRET: '',
+      INSTANCE_ID: '',
+      HOSTNAME: '',
+    });
+    expect(devEmpty.jwtSecret).toBe('dev-only-jwt-secret-key');
+    expect(devEmpty.cookieSecure).toBe(false);
+    expect(devEmpty.instanceId).toMatch(/^api-\d+$/);
   });
 });

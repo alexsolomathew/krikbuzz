@@ -33,6 +33,8 @@ async function main() {
     pool,
     bus,
     jwtSecret: cfg.jwtSecret,
+    corsOrigins: cfg.corsOrigins,
+    cookieSecure: cfg.cookieSecure,
     ballHooks: createBallHooks(pool, bus, ai),
     extraRouters: (expressApp) => {
       expressApp.use('/api/matches', createPredictionsRouter(pool, cfg.jwtSecret));

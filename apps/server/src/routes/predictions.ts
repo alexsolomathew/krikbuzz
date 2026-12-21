@@ -47,12 +47,17 @@ export function createPredictionsRouter(pool: Pool, jwtSecret: string): Router {
   router.get(
     '/:id/leaderboard',
     asyncHandler(async (req, res) => {
-      const cycleParam = req.query.cycle ? Number(req.query.cycle) : undefined;
-      const leaderboard = await getLeaderboard(
-        pool,
-        req.params.id,
-        cycleParam !== undefined && Number.isFinite(cycleParam) ? cycleParam : undefined
-      );
+      let cycleFilter: number | undefined;
+      if (req.query.cycle !== undefined) {
+        const rawCycle = typeof req.query.cycle === 'string' ? req.query.cycle.trim() : '';
+        const cycleParam = rawCycle !== '' ? Number(rawCycle) : NaN;
+        if (!Number.isInteger(cycleParam) || cycleParam < 1 || cycleParam > 2_147_483_647) {
+          res.status(400).json({ error: 'Invalid cycle query parameter' });
+          return;
+        }
+        cycleFilter = cycleParam;
+      }
+      const leaderboard = await getLeaderboard(pool, req.params.id, cycleFilter);
       res.json({ leaderboard });
     })
   );

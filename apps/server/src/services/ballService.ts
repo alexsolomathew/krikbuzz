@@ -133,13 +133,25 @@ export async function emitBall(
 
   // Score completed over OR partial final over when innings ends early
   if ((completesOver || completesInnings) && hooks?.onOverCompleted) {
-    await hooks.onOverCompleted(matchId, cycle, completedInningsNum, insertedBall.over_num);
+    try {
+      await hooks.onOverCompleted(matchId, cycle, completedInningsNum, insertedBall.over_num);
+    } catch (err) {
+      console.error('[ballService] onOverCompleted hook error:', err);
+    }
   }
   if (completesInnings && hooks?.onInningsCompleted) {
-    hooks.onInningsCompleted(matchId, cycle, completedInningsNum);
+    try {
+      hooks.onInningsCompleted(matchId, cycle, completedInningsNum);
+    } catch (err) {
+      console.error('[ballService] onInningsCompleted hook error:', err);
+    }
   }
   if (hooks?.onBallCreated) {
-    hooks.onBallCreated(matchId, insertedBall);
+    try {
+      hooks.onBallCreated(matchId, insertedBall);
+    } catch (err) {
+      console.error('[ballService] onBallCreated hook error:', err);
+    }
   }
 
   return { ball: insertedBall, cycle, completesOver, completesInnings, completedInningsNum, scorecard };

@@ -106,6 +106,23 @@ describe('Web Push service and routes', () => {
     const badRes = await request(app).post('/api/push/subscribe').send({ endpoint: 'not-a-url' });
     expect(badRes.status).toBe(400);
 
+    const ssrfEndpoints = [
+      'http://169.254.169.254/latest/meta-data',
+      'http://localhost:8080/push',
+      'https://127.0.0.1/push',
+      'https://redis:6379/',
+      'https://[::1]/push',
+      'https://user:pass@push.example.test/sub',
+      'https://100.64.0.1/push',
+    ];
+    for (const endpoint of ssrfEndpoints) {
+      const res = await request(app)
+        .post('/api/push/subscribe')
+        .send({ endpoint, keys: { p256dh: 'p256dh-val', auth: 'auth-val' } });
+      expect(res.status, endpoint).toBe(400);
+      expect(res.body, endpoint).toEqual({ error: 'Invalid or disallowed push endpoint' });
+    }
+
     const okRes = await request(app)
       .post('/api/push/subscribe')
       .send({

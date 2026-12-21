@@ -8,6 +8,13 @@ export interface AIClient {
   generateText(system: string, user: string, opts?: GenerateOptions): Promise<string | null>;
 }
 
+/** Strips surrounding Markdown code fences (e.g. ```json ... ```) from an LLM response. */
+export function stripJsonCodeFence(raw: string): string {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return match ? match[1].trim() : trimmed;
+}
+
 /**
  * Fetches JSON with an AbortController timeout, returning null on network, timeout, or non-OK status.
  */
@@ -83,6 +90,7 @@ export function createAIClient(cfg: {
               ],
               max_tokens: maxTokens,
               temperature: 0.2,
+              ...(opts.json ? { response_format: { type: 'json_object' } } : {}),
             }),
           },
           timeoutMs

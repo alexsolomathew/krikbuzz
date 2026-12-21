@@ -12,6 +12,17 @@ function hashSeedPassword(password: string): string {
   return `${salt}:${derived}`;
 }
 
+const DISALLOWED_PROD_SEED_PASSWORDS = new Set([
+  'change-me-admin-12chars',
+  'change-me-fan-12chars',
+  'AdminPass123!',
+  'FanPass123!',
+]);
+
+function isValidProdSeedPassword(password: string): boolean {
+  return password.length >= 12 && !DISALLOWED_PROD_SEED_PASSWORDS.has(password);
+}
+
 export async function runMigrationsAndSeed(pool: Pool): Promise<void> {
   const client = await pool.connect();
   try {
@@ -28,10 +39,10 @@ export async function runMigrationsAndSeed(pool: Pool): Promise<void> {
     );
 
     const isProd = process.env.NODE_ENV === 'production';
-    const adminPw = process.env.SEED_ADMIN_PASSWORD ?? (isProd ? '' : 'AdminPass123!');
-    const fanPw = process.env.SEED_FAN_PASSWORD ?? (isProd ? '' : 'FanPass123!');
-    if (isProd && (!adminPw || !fanPw || adminPw === 'AdminPass123!' || fanPw === 'FanPass123!')) {
-      throw new Error('Explicit secure SEED_ADMIN_PASSWORD and SEED_FAN_PASSWORD are required in production');
+    const adminPw = process.env.SEED_ADMIN_PASSWORD || (isProd ? '' : 'AdminPass123!');
+    const fanPw = process.env.SEED_FAN_PASSWORD || (isProd ? '' : 'FanPass123!');
+    if (isProd && (!isValidProdSeedPassword(adminPw) || !isValidProdSeedPassword(fanPw))) {
+      throw new Error('Explicit secure SEED_ADMIN_PASSWORD and SEED_FAN_PASSWORD (>=12 chars) are required in production');
     }
 
     const adminHash = hashSeedPassword(adminPw);

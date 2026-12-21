@@ -1,6 +1,25 @@
+x-server-env: &server-env
+  NODE_ENV: production
+  DATABASE_URL: postgres://${POSTGRES_USER:-krikbuzz}:${POSTGRES_PASSWORD:-krikbuzz}@postgres:5432/${POSTGRES_DB:-krikbuzz}
+  REDIS_URL: redis://redis:6379
+  JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set (>=32 chars)}
+  SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:?SEED_ADMIN_PASSWORD must be set (>=12 chars)}
+  SEED_FAN_PASSWORD: ${SEED_FAN_PASSWORD:?SEED_FAN_PASSWORD must be set (>=12 chars)}
+  MODERATION_FAIL_MODE: ${MODERATION_FAIL_MODE:-local-fallback}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  LLM_FALLBACK_URL: ${LLM_FALLBACK_URL:-}
+  LLM_FALLBACK_KEY: ${LLM_FALLBACK_KEY:-}
+  LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-llama-3.1-8b-instant}
+  VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+  VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+  VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@krikbuzz.local}
+  COOKIE_SECURE: ${COOKIE_SECURE:-true}
+  CORS_ORIGINS: ${CORS_ORIGINS:-}
+
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-krikbuzz}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-krikbuzz}
@@ -8,13 +27,14 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U krikbuzz -d krikbuzz"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-krikbuzz} -d $${POSTGRES_DB:-krikbuzz}"]
       interval: 5s
       timeout: 3s
       retries: 10
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -25,22 +45,17 @@ services:
     build:
       context: .
       dockerfile: apps/server/Dockerfile
+    restart: unless-stopped
     environment:
-      NODE_ENV: production
+      <<: *server-env
       PORT: 4000
       INSTANCE_ID: api-1
-      DATABASE_URL: postgres://${POSTGRES_USER:-krikbuzz}:${POSTGRES_PASSWORD:-krikbuzz}@postgres:5432/${POSTGRES_DB:-krikbuzz}
-      REDIS_URL: redis://redis:6379
-      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set (>=32 chars)}
-      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:?SEED_ADMIN_PASSWORD must be set (>=12 chars)}
-      SEED_FAN_PASSWORD: ${SEED_FAN_PASSWORD:?SEED_FAN_PASSWORD must be set (>=12 chars)}
-      MODERATION_FAIL_MODE: ${MODERATION_FAIL_MODE:-local-fallback}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      LLM_FALLBACK_URL: ${LLM_FALLBACK_URL:-}
-      LLM_FALLBACK_KEY: ${LLM_FALLBACK_KEY:-}
-      LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-llama-3.1-8b-instant}
-      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
-      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -49,22 +64,17 @@ services:
     build:
       context: .
       dockerfile: apps/server/Dockerfile
+    restart: unless-stopped
     environment:
-      NODE_ENV: production
+      <<: *server-env
       PORT: 4000
       INSTANCE_ID: api-2
-      DATABASE_URL: postgres://${POSTGRES_USER:-krikbuzz}:${POSTGRES_PASSWORD:-krikbuzz}@postgres:5432/${POSTGRES_DB:-krikbuzz}
-      REDIS_URL: redis://redis:6379
-      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set (>=32 chars)}
-      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:?SEED_ADMIN_PASSWORD must be set (>=12 chars)}
-      SEED_FAN_PASSWORD: ${SEED_FAN_PASSWORD:?SEED_FAN_PASSWORD must be set (>=12 chars)}
-      MODERATION_FAIL_MODE: ${MODERATION_FAIL_MODE:-local-fallback}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      LLM_FALLBACK_URL: ${LLM_FALLBACK_URL:-}
-      LLM_FALLBACK_KEY: ${LLM_FALLBACK_KEY:-}
-      LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-llama-3.1-8b-instant}
-      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
-      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -73,21 +83,11 @@ services:
     build:
       context: .
       dockerfile: apps/server/Dockerfile
+    restart: unless-stopped
     command: ["node", "apps/server/dist/simulator.js"]
     environment:
-      NODE_ENV: production
-      DATABASE_URL: postgres://${POSTGRES_USER:-krikbuzz}:${POSTGRES_PASSWORD:-krikbuzz}@postgres:5432/${POSTGRES_DB:-krikbuzz}
-      REDIS_URL: redis://redis:6379
-      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set (>=32 chars)}
-      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:?SEED_ADMIN_PASSWORD must be set (>=12 chars)}
-      SEED_FAN_PASSWORD: ${SEED_FAN_PASSWORD:?SEED_FAN_PASSWORD must be set (>=12 chars)}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      LLM_FALLBACK_URL: ${LLM_FALLBACK_URL:-}
-      LLM_FALLBACK_KEY: ${LLM_FALLBACK_KEY:-}
-      LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-llama-3.1-8b-instant}
+      <<: *server-env
       SIM_INTERVAL_MS: 2500
-      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
-      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -96,6 +96,7 @@ services:
     build:
       context: .
       dockerfile: infra/Caddy.Dockerfile
+    restart: unless-stopped
     ports:
       - "${HTTP_PORT:-80}:80"
       - "${HTTPS_PORT:-443}:443"
@@ -105,8 +106,8 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
-      - api-1
-      - api-2
+      api-1: { condition: service_healthy }
+      api-2: { condition: service_healthy }
 
 volumes:
   pgdata:

@@ -15,6 +15,8 @@ export class RedisEventBus implements EventBus {
     this.emitter.setMaxListeners(0);
     this.pub = new Redis(redisUrl);
     this.sub = new Redis(redisUrl);
+    this.pub.on('error', (err) => console.error('[redisEventBus]', err));
+    this.sub.on('error', (err) => console.error('[redisEventBus]', err));
     this.readyPromise = new Promise<void>((resolve, reject) => {
       this.sub.psubscribe('match:*:events', (err) => {
         if (err) reject(err);

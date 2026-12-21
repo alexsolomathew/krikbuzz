@@ -1,4 +1,4 @@
-import type { AIClient } from './aiClient.js';
+import { stripJsonCodeFence, type AIClient } from './aiClient.js';
 
 const BLOCKLIST_PATTERNS = [
   /\b(fuck|shit|bitch|bastard|asshole|cunt|dickhead|motherfucker|slut|whore|wanker)\b/i,
@@ -53,9 +53,15 @@ export async function moderateWithLLM(
     return { allowed: true };
   }
   try {
-    const parsed = JSON.parse(raw) as { allowed?: boolean; reason?: string };
-    if (parsed.allowed === false) {
-      return { allowed: false, reason: parsed.reason ?? 'Blocked by AI moderation' };
+    const parsed = JSON.parse(stripJsonCodeFence(raw)) as unknown;
+    if (parsed && typeof parsed === 'object') {
+      const result = parsed as { allowed?: unknown; reason?: unknown };
+      if (result.allowed === false) {
+        return {
+          allowed: false,
+          reason: typeof result.reason === 'string' && result.reason.trim() ? result.reason : 'Blocked by AI moderation',
+        };
+      }
     }
   } catch {
     if (failMode === 'strict') {

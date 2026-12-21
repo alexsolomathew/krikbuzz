@@ -7,6 +7,8 @@ import { requireAuth, requireRole } from '../middleware/auth.js';
 import type { EventBus } from '../realtime/eventBus.js';
 import { emitBall, MatchNotFoundError, type EmitBallHooks } from '../services/ballService.js';
 
+const MAX_INT32 = 2_147_483_647;
+
 const BALL_SELECT_COLUMNS = `cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs,
   is_wicket, wicket_kind, dismissed_player, striker, non_striker, bowler, commentary, created_at`;
 
@@ -65,7 +67,8 @@ export function createMatchesRouter(
     asyncHandler(async (req, res) => {
       const matchId = req.params.id;
       const sinceParam = Number(req.query.since ?? '0');
-      const since = Number.isFinite(sinceParam) && sinceParam > 0 ? Math.floor(sinceParam) : 0;
+      const since =
+        Number.isFinite(sinceParam) && sinceParam > 0 ? Math.min(MAX_INT32, Math.floor(sinceParam)) : 0;
 
       const matchRes = await pool.query(`SELECT current_cycle FROM matches WHERE id = $1`, [matchId]);
       if (matchRes.rows.length === 0) {

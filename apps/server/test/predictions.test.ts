@@ -122,6 +122,14 @@ describe('Predictions & Leaderboard', () => {
       const lbCycle2 = await request(app).get(`/api/matches/${TEST_MATCH_ID}/leaderboard?cycle=2`);
       expect(lbCycle2.status).toBe(200);
       expect(lbCycle2.body.leaderboard).toEqual([]);
+
+      for (const badCycle of ['0', '-1', 'abc', '1.5', '9999999999', '']) {
+        const res = await request(app).get(
+          `/api/matches/${TEST_MATCH_ID}/leaderboard?cycle=${encodeURIComponent(badCycle)}`
+        );
+        expect(res.status, `cycle=${badCycle}`).toBe(400);
+        expect(res.body).toEqual({ error: 'Invalid cycle query parameter' });
+      }
     } finally {
       unsubscribe();
     }

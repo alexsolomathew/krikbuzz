@@ -1,7 +1,22 @@
 import type { Pool } from 'pg';
 import { computeScorecard, type BallRow } from '../domain/cricketEngine.js';
 import type { EventBus } from '../realtime/eventBus.js';
-import type { AIClient } from './aiClient.js';
+import { stripJsonCodeFence, type AIClient } from './aiClient.js';
+
+const ALLOWED_HIGHLIGHT_NUMBERS = new Set(['1', '2', '3', '4', '6']);
+
+function areHighlightsGrounded(highlights: string[], summaryData: unknown): boolean {
+  const allowedNumbers = new Set(JSON.stringify(summaryData).match(/\d+(?:\.\d+)?/g) ?? []);
+  for (const h of highlights) {
+    const citedNumbers = h.match(/\b\d+(?:\.\d+)?\b/g) ?? [];
+    for (const num of citedNumbers) {
+      if (!allowedNumbers.has(num) && !ALLOWED_HIGHLIGHT_NUMBERS.has(num)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
 
 /**
  * Generates deterministic, single-line fallback commentary grounded strictly in the delivered ball.
@@ -13,6 +28,8 @@ export function generateFallbackCommentary(b: BallRow): string {
   }
   if (b.extra_type === 'wide') return `${overBall} Wide called from ${b.bowler}, ${b.total_runs} extra added.`;
   if (b.extra_type === 'noball') return `${overBall} No-ball! ${b.striker} collects ${b.runs_bat} off the bat.`;
+  if (b.extra_type === 'bye') return `${overBall} Bye, ${b.total_runs} run${b.total_runs === 1 ? '' : 's'}.`;
+  if (b.extra_type === 'legbye') return `${overBall} Leg bye, ${b.total_runs} run${b.total_runs === 1 ? '' : 's'}.`;
   if (b.runs_bat === 6) return `${overBall} SIX! ${b.striker} launches ${b.bowler} high over the ropes.`;
   if (b.runs_bat === 4) return `${overBall} FOUR! Crisp boundary by ${b.striker} off ${b.bowler}.`;
   if (b.runs_bat === 0) return `${overBall} Dot ball, tight line from ${b.bowler} to ${b.striker}.`;
@@ -94,24 +111,30 @@ export async function enqueueInningsSummary(
 
   let highlights: string[] = [];
   if (ai) {
+    const summaryData = {
+      innings,
+      runs: inn.runs,
+      wickets: inn.wickets,
+      overs: inn.overs,
+      runRate: inn.runRate,
+      topBatter,
+      topBowler,
+    };
     try {
       const raw = await ai.generateText(
         'Return ONLY JSON {"highlights": [string, string, string]} summarizing this cricket innings in 3 short grounded bullets using ONLY numbers present in the JSON.',
-        JSON.stringify({
-          innings,
-          runs: inn.runs,
-          wickets: inn.wickets,
-          overs: inn.overs,
-          runRate: inn.runRate,
-          topBatter,
-          topBowler,
-        }),
+        JSON.stringify(summaryData),
         { json: true, maxTokens: 180, timeoutMs: 5000 }
       );
       if (raw) {
-        const parsed = JSON.parse(raw) as { highlights?: unknown };
-        if (Array.isArray(parsed.highlights) && parsed.highlights.length >= 3) {
-          highlights = parsed.highlights.slice(0, 3).map((h) => String(h));
+        const parsed = JSON.parse(stripJsonCodeFence(raw)) as { highlights?: unknown };
+        if (Array.isArray(parsed.highlights)) {
+          const clean = parsed.highlights
+            .filter((h): h is string => typeof h === 'string' && h.trim().length > 0)
+            .map((h) => h.trim());
+          if (clean.length >= 3 && areHighlightsGrounded(clean.slice(0, 3), summaryData)) {
+            highlights = clean.slice(0, 3);
+          }
         }
       }
     } catch {

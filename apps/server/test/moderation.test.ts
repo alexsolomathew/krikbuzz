@@ -54,6 +54,19 @@ describe('moderateChatText', () => {
       reason: 'Moderation validation error',
       unavailable: true,
     });
+
+    const fencedAi: AIClient = {
+      async generateText() {
+        return '```json\n{"allowed": false, "reason": "Coded abuse"}\n```';
+      },
+    };
+    expect(await moderateChatText('Subtle insult', fencedAi)).toEqual({
+      allowed: false,
+      reason: 'Coded abuse',
+    });
+
+    const nullJsonAi: AIClient = { async generateText() { return 'null'; } };
+    expect(await moderateChatText('Great six!', nullJsonAi)).toEqual({ allowed: true });
   });
 });
 
@@ -106,10 +119,13 @@ describe('createAIClient', () => {
       llmFallbackModel: 'llama-3.1-8b-instant',
     });
 
-    const out = await client.generateText('sys', 'usr');
+    const out = await client.generateText('sys', 'usr', { json: true });
     expect(out).toBe('Fallback response');
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[1][0]).toBe('https://fallback.example/v1/chat/completions');
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toMatchObject({
+      response_format: { type: 'json_object' },
+    });
   });
 
   it('returns null when neither provider is configured or both fail', async () => {

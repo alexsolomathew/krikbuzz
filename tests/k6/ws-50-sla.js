@@ -16,6 +16,7 @@ export const options = {
   thresholds: {
     ball_fanout_ms: ['p(95)<1000'],
     seq_gaps: ['count==0'],
+    reconnect_recovered: ['count>=0'],
   },
 };
 
@@ -28,8 +29,13 @@ export default function () {
 
   const res = ws.connect(`${BASE_WS}/ws?matchId=demo&since=0`, {}, function (socket) {
     socket.on('message', (raw) => {
-      const msg = JSON.parse(raw);
-      if (msg.type === 'ball') {
+      let msg;
+      try {
+        msg = JSON.parse(raw);
+      } catch {
+        return;
+      }
+      if (msg && msg.type === 'ball') {
         if (lastSeq > 0 && msg.seq !== lastSeq + 1) {
           seqGaps.add(1);
         }
@@ -55,8 +61,16 @@ export default function () {
     sleep(3);
     const reconn = ws.connect(`${BASE_WS}/ws?matchId=demo&since=${lastSeq}`, {}, (socket) => {
       socket.on('message', (raw) => {
-        const msg = JSON.parse(raw);
-        if (msg.type === 'ball' && msg.seq > lastSeq) {
+        let msg;
+        try {
+          msg = JSON.parse(raw);
+        } catch {
+          return;
+        }
+        if (msg && msg.type === 'ball' && msg.seq > lastSeq) {
+          if (msg.seq !== lastSeq + 1) {
+            seqGaps.add(1);
+          }
           reconnectMissedRecovered.add(1);
           lastSeq = msg.seq;
         }

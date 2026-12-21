@@ -143,4 +143,61 @@ describe('Commentary & Innings Summary', () => {
     expect(summary?.highlights).toHaveLength(3);
     expect(summary?.highlights[0]).toContain('Innings 1 closed');
   });
+
+  it('handles bye/legbye fallback commentary, strips JSON fences, and rejects ungrounded highlight numbers', async () => {
+    const byeBall: BallRow = {
+      seq: 3,
+      cycle: 1,
+      innings: 1,
+      over_num: 1,
+      ball_in_over: 3,
+      is_legal: true,
+      runs_bat: 0,
+      extras: 1,
+      extra_type: 'bye',
+      total_runs: 1,
+      is_wicket: false,
+      wicket_kind: null,
+      dismissed_player: null,
+      striker: 'R. Sharma',
+      non_striker: 'Y. Jaiswal',
+      bowler: 'M. Starc',
+      commentary: null,
+    };
+    const legByeBall: BallRow = { ...byeBall, extra_type: 'legbye', extras: 2, total_runs: 2 };
+    expect(generateFallbackCommentary(byeBall)).toContain('Bye, 1 run');
+    expect(generateFallbackCommentary(legByeBall)).toContain('Leg bye, 2 runs');
+
+    const fencedAi: AIClient = {
+      generateText: vi
+        .fn()
+        .mockResolvedValue('```json\n{"highlights":["Innings 1 finished at 5/0.","R. Sharma scored 5.","No wickets fell."]}\n```'),
+    };
+    const fencedEvents: unknown[] = [];
+    const unsub1 = bus.subscribe(TEST_MATCH_ID, (ev) => fencedEvents.push(ev));
+    await enqueueInningsSummary(pool, bus, TEST_MATCH_ID, 1, 1, fencedAi);
+    unsub1();
+    const fencedSummary = fencedEvents.find((e) => (e as { type: string }).type === 'innings_summary') as
+      | { highlights: string[] }
+      | undefined;
+    expect(fencedSummary?.highlights[0]).toBe('Innings 1 finished at 5/0.');
+
+    const hallucinatingAi: AIClient = {
+      generateText: vi
+        .fn()
+        .mockResolvedValue(
+          JSON.stringify({
+            highlights: ['Team scored 999 runs!', 'R. Sharma scored 5.', 'No wickets fell.'],
+          })
+        ),
+    };
+    const fallbackEvents: unknown[] = [];
+    const unsub2 = bus.subscribe(TEST_MATCH_ID, (ev) => fallbackEvents.push(ev));
+    await enqueueInningsSummary(pool, bus, TEST_MATCH_ID, 1, 1, hallucinatingAi);
+    unsub2();
+    const fallbackSummary = fallbackEvents.find((e) => (e as { type: string }).type === 'innings_summary') as
+      | { highlights: string[] }
+      | undefined;
+    expect(fallbackSummary?.highlights[0]).toContain('Innings 1 closed');
+  });
 });
