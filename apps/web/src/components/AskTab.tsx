@@ -2,6 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { Mic, MicOff, Sparkles } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 
+const SUGGESTED_QUESTIONS = [
+  'Who is the top scorer?',
+  'Leading bowler?',
+  'Last six?',
+  'Match summary',
+  'Who got out?',
+];
+
 interface SpeechRecognitionLike {
   lang: string;
   interimResults: boolean;
@@ -92,10 +100,29 @@ export function AskTab({ matchId }: { matchId: string }) {
   };
 
   return (
-    <div className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
-      <div className="flex items-center gap-2 text-sm font-bold text-white">
-        <Sparkles className="h-4 w-4 text-emerald-400" />
-        Ask the Match (Strictly Grounded AI)
+    <div className="space-y-3.5 rounded-2xl border border-slate-800/80 bg-[#0b1422]/85 p-4 shadow-lg sm:p-5">
+      <div>
+        <div className="flex items-center gap-2 text-sm font-bold text-white">
+          <Sparkles className="h-4 w-4 text-emerald-400" />
+          Ask the Match
+        </div>
+        <p className="mt-0.5 text-xs text-slate-400">
+          Grounded strictly in live ball-by-ball data — typos welcome.
+        </p>
+      </div>
+
+      <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5">
+        {SUGGESTED_QUESTIONS.map((s) => (
+          <button
+            key={s}
+            type="button"
+            disabled={busy}
+            onClick={() => void ask(s)}
+            className="shrink-0 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-3 py-1 text-[11px] font-semibold text-emerald-200 transition hover:border-emerald-400/50 hover:bg-emerald-500/20 disabled:opacity-50"
+          >
+            {s}
+          </button>
+        ))}
       </div>
 
       <form
@@ -109,16 +136,18 @@ export function AskTab({ matchId }: { matchId: string }) {
           type="text"
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
-          placeholder="e.g. Who is the top scorer?"
+          placeholder="Ask anything about this match..."
           aria-label="Ask a question about this match"
-          className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+          className="flex-1 rounded-xl border border-slate-700/80 bg-[#060c16] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
         />
         <button
           type="button"
           onClick={toggleVoice}
           aria-label={listening ? 'Listening' : 'Voice question'}
-          className={`rounded-xl border px-3 py-2 ${
-            listening ? 'border-rose-500 bg-rose-500/20 text-rose-300' : 'border-slate-700 bg-slate-950 text-slate-300'
+          className={`rounded-xl border px-3 py-2.5 transition ${
+            listening
+              ? 'border-rose-500 bg-rose-500/20 text-rose-300'
+              : 'border-slate-700/80 bg-[#060c16] text-slate-300 hover:border-emerald-500/40 hover:text-white'
           }`}
         >
           {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
@@ -126,21 +155,43 @@ export function AskTab({ matchId }: { matchId: string }) {
         <button
           type="submit"
           disabled={busy}
-          className="rounded-xl bg-emerald-500 px-4 py-2 text-sm font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+          className="rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-bold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
         >
           {busy ? '...' : 'Ask'}
         </button>
       </form>
 
-      {error && <p className="text-xs text-rose-400" role="alert">{error}</p>}
+      {error && (
+        <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-300" role="alert">
+          {error}
+        </p>
+      )}
 
-      <div className="space-y-2 max-h-72 overflow-y-auto">
-        {qaList.map((item) => (
-          <div key={item.id} className="rounded-xl bg-slate-950/80 p-3 text-xs space-y-1">
-            <div className="font-semibold text-emerald-300">Q: {item.q}</div>
-            <div className="text-slate-200">A: {item.a}</div>
+      {busy && (
+        <div className="flex items-center gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-3 py-2 text-xs text-emerald-300 animate-pulse">
+          <Sparkles className="h-3.5 w-3.5" />
+          Checking live match stats...
+        </div>
+      )}
+
+      <div className="max-h-80 space-y-3 overflow-y-auto pr-0.5">
+        {qaList.length === 0 && !busy ? (
+          <div className="rounded-xl bg-black/20 py-6 text-center text-xs text-slate-400">
+            Tap a suggested question above or ask your own!
           </div>
-        ))}
+        ) : (
+          qaList.map((item) => (
+            <div key={item.id} className="space-y-1.5">
+              <div className="ml-6 rounded-2xl rounded-tr-sm border border-emerald-500/25 bg-emerald-500/15 px-3.5 py-2 text-xs font-medium text-emerald-100">
+                {item.q}
+              </div>
+              <div className="mr-6 flex items-start gap-2 rounded-2xl rounded-tl-sm border border-slate-800/80 bg-black/35 px-3.5 py-2.5 text-xs leading-relaxed text-slate-100">
+                <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                <span>{item.a}</span>
+              </div>
+            </div>
+          ))
+        )}
       </div>
     </div>
   );
