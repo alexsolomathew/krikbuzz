@@ -4,7 +4,7 @@ import { URL } from 'node:url';
 import type { Pool, PoolClient } from 'pg';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { EventBus, MatchEvent } from './eventBus.js';
-import type { BallRow } from '../domain/cricketEngine.js';
+import type { BallRow, MatchScorecard } from '../domain/cricketEngine.js';
 
 const HEARTBEAT_INTERVAL_MS = 25_000;
 const MAX_BUFFERED_BYTES = 1_048_576;
@@ -61,8 +61,28 @@ export function attachWebSocketHub(server: http.Server, pool: Pool, bus: EventBu
     let replaying = true;
     const liveBuffer: MatchEvent[] = [];
     let lastSentSeq = since;
+    let sendQueue: Promise<void> = Promise.resolve();
+    let pendingCount = 0;
 
-    const sendEvent = (ev: MatchEvent) => {
+    const sendRawBall = (ball: BallRow, seq: number, scorecard?: MatchScorecard) => {
+      if (closed || ws.readyState !== WebSocket.OPEN) return;
+      if (ws.bufferedAmount > MAX_BUFFERED_BYTES) {
+        ws.terminate();
+        return;
+      }
+      if (seq <= lastSentSeq) return;
+      lastSentSeq = seq;
+      ws.send(
+        JSON.stringify({
+          ...ball,
+          type: 'ball',
+          seq,
+          ...(scorecard ? { scorecard } : {}),
+        })
+      );
+    };
+
+    const sendEventAsync = async (ev: MatchEvent): Promise<void> => {
       if (closed || ws.readyState !== WebSocket.OPEN) return;
       if (ws.bufferedAmount > MAX_BUFFERED_BYTES) {
         ws.terminate();
@@ -70,18 +90,50 @@ export function attachWebSocketHub(server: http.Server, pool: Pool, bus: EventBu
       }
       if (ev.type === 'ball') {
         if (ev.seq <= lastSentSeq) return;
-        lastSentSeq = ev.seq;
-        ws.send(
-          JSON.stringify({
-            ...ev.ball,
-            type: 'ball',
-            seq: ev.seq,
-            ...(ev.scorecard ? { scorecard: ev.scorecard } : {}),
-          })
-        );
+        // Self-heal dropped pub/sub balls directly from PostgreSQL for raw WS clients
+        if (lastSentSeq > 0 && ev.seq > lastSentSeq + 1) {
+          try {
+            const gapRes = await pool.query<BallRow>(
+              `SELECT ${BALL_SELECT_COLUMNS}
+               FROM balls WHERE match_id = $1 AND seq > $2 AND seq < $3 ORDER BY seq ASC`,
+              [matchId, lastSentSeq, ev.seq]
+            );
+            if (closed || ws.readyState !== WebSocket.OPEN) return;
+            for (const missed of gapRes.rows) {
+              sendRawBall(missed, missed.seq);
+            }
+          } catch (err) {
+            console.error('[wsHub] gap self-heal query error:', err);
+          }
+        }
+        sendRawBall(ev.ball, ev.seq, ev.scorecard);
         return;
       }
       ws.send(JSON.stringify(ev));
+    };
+
+    const sendEvent = (ev: MatchEvent) => {
+      // Fast synchronous path when no gap recovery is pending or triggered
+      if (pendingCount === 0 && (ev.type !== 'ball' || lastSentSeq === 0 || ev.seq <= lastSentSeq + 1)) {
+        if (closed || ws.readyState !== WebSocket.OPEN) return;
+        if (ws.bufferedAmount > MAX_BUFFERED_BYTES) {
+          ws.terminate();
+          return;
+        }
+        if (ev.type === 'ball') {
+          sendRawBall(ev.ball, ev.seq, ev.scorecard);
+        } else {
+          ws.send(JSON.stringify(ev));
+        }
+        return;
+      }
+      pendingCount += 1;
+      sendQueue = sendQueue
+        .then(() => sendEventAsync(ev))
+        .catch((err) => console.error('[wsHub] sendQueue error:', err))
+        .finally(() => {
+          pendingCount -= 1;
+        });
     };
 
     const unsubscribe = bus.subscribe(matchId, (ev) => {
@@ -135,7 +187,7 @@ export function attachWebSocketHub(server: http.Server, pool: Pool, bus: EventBu
 
       if (closed) return;
       for (const row of rowsRes.rows) {
-        sendEvent({ type: 'ball', matchId, seq: row.seq, ball: row });
+        sendRawBall(row, row.seq);
       }
       for (const buffered of liveBuffer) {
         sendEvent(buffered);

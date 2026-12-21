@@ -194,7 +194,7 @@ describe('Ask the match grounding & refusal', () => {
     }
   });
 
-  it('enforces 10 requests per 60s rate limit when rateLimiter is configured', async () => {
+  it('enforces 30 requests per 60s rate limit when rateLimiter is configured', async () => {
     const limiter = new InMemoryRateLimiter();
     const limitedApp = createApp({
       pool,
@@ -204,7 +204,7 @@ describe('Ask the match grounding & refusal', () => {
     });
 
     // Rotating :id segments must NOT bypass the actor-scoped rate limit (ratelimit:ask:<actor>)
-    for (let i = 0; i < 10; i += 1) {
+    for (let i = 0; i < 30; i += 1) {
       const res = await request(limitedApp)
         .post(`/api/matches/${i === 0 ? TEST_MATCH_ID : `fake-match-${i}`}/ask`)
         .set('X-Forwarded-For', '203.0.113.10')
@@ -276,6 +276,42 @@ describe('Ask the match grounding & refusal', () => {
       expect(bowlRes.body.answer).toContain('H. Pandya: 1/0');
     } finally {
       await pool.query(`DELETE FROM matches WHERE id IN ($1, $2)`, [emptyMatchId, allRounderMatchId]);
+    }
+  });
+
+  it('falls back to previous cycle stats when current cycle just rolled over to 0 balls', async () => {
+    const rolloverMatchId = 'test-ask-cycle-rollover';
+    await pool.query(`DELETE FROM matches WHERE id = $1`, [rolloverMatchId]);
+    await pool.query(
+      `INSERT INTO matches (id, title, team_a, team_b, overs_limit, status, current_cycle, current_innings, next_seq)
+       VALUES ($1, 'Rollover Ask Match', 'IND', 'AUS', 5, 'live', 2, 1, 2)`,
+      [rolloverMatchId]
+    );
+    await pool.query(
+      `INSERT INTO balls (match_id, cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs, striker, non_striker, bowler)
+       VALUES
+       ($1, 1, 1, 1, 1, 1, true, 6, 0, 'none', 6, 'R. Sharma', 'Y. Jaiswal', 'M. Starc'),
+       ($1, 1, 2, 1, 1, 2, true, 4, 0, 'none', 4, 'R. Sharma', 'Y. Jaiswal', 'M. Starc')`,
+      [rolloverMatchId]
+    );
+
+    try {
+      const topRes = await request(app)
+        .post(`/api/matches/${rolloverMatchId}/ask`)
+        .send({ question: 'Who is the top scorer?' });
+      expect(topRes.status).toBe(200);
+      expect(topRes.body.grounded).toBe(true);
+      expect(topRes.body.answer).toContain('New match cycle just started');
+      expect(topRes.body.answer).toContain('R. Sharma');
+      expect(topRes.body.answer).toContain('10');
+
+      const rainRes = await request(app)
+        .post(`/api/matches/${rolloverMatchId}/ask`)
+        .send({ question: 'Will it rain today?' });
+      expect(rainRes.status).toBe(200);
+      expect(rainRes.body.answer.toLowerCase()).toMatch(/cannot answer|recorded match data/);
+    } finally {
+      await pool.query(`DELETE FROM matches WHERE id = $1`, [rolloverMatchId]);
     }
   });
 });

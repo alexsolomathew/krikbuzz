@@ -205,4 +205,70 @@ describe('WebSocket Hub zero-gap replay', () => {
       for (const ws of sockets) ws.close();
     }
   });
+
+  it('self-heals dropped pub/sub balls from DB when a raw WS client sees a seq gap', async () => {
+    const gapMatchId = 'test-ws-gap-heal';
+    await pool.query(`DELETE FROM matches WHERE id = $1`, [gapMatchId]);
+    await pool.query(
+      `INSERT INTO matches (id, title, team_a, team_b, overs_limit, status, current_cycle, current_innings, target_runs, next_seq)
+       VALUES ($1, 'WS Gap Heal Test', 'IND', 'AUS', 5, 'live', 1, 1, NULL, 4)`,
+      [gapMatchId]
+    );
+    for (let seq = 1; seq <= 4; seq += 1) {
+      await pool.query(
+        `INSERT INTO balls (match_id, cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs, striker, non_striker, bowler)
+         VALUES ($1, 1, $2, 1, 1, $2, true, 1, 0, 'none', 1, 'R. Sharma', 'Y. Jaiswal', 'M. Starc')`,
+        [gapMatchId, seq]
+      );
+    }
+
+    const received: number[] = [];
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=${gapMatchId}&since=0`);
+        let triggered = false;
+        const timeout = setTimeout(() => {
+          ws.close();
+          reject(new Error(`Timed out waiting for gap heal; received=${JSON.stringify(received)}`));
+        }, 5000);
+
+        ws.on('message', (raw) => {
+          const msg = JSON.parse(raw.toString());
+          if (msg.type === 'ball') {
+            received.push(msg.seq);
+            if (!triggered && received.length === 4) {
+              triggered = true;
+              // Simulate a dropped bus.publish: insert seq=5 in DB without publishing, then publish only seq=6
+              void (async () => {
+                await pool.query(
+                  `INSERT INTO balls (match_id, cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs, striker, non_striker, bowler)
+                   VALUES ($1, 1, 5, 1, 1, 5, true, 4, 0, 'none', 4, 'R. Sharma', 'Y. Jaiswal', 'M. Starc')`,
+                  [gapMatchId]
+                );
+                await bus.publish(gapMatchId, {
+                  type: 'ball',
+                  matchId: gapMatchId,
+                  seq: 6,
+                  ball: { seq: 6 } as never,
+                });
+              })().catch(reject);
+            }
+            if (msg.seq === 6) {
+              clearTimeout(timeout);
+              ws.close();
+              resolve();
+            }
+          }
+        });
+        ws.on('error', (err) => {
+          clearTimeout(timeout);
+          reject(err);
+        });
+      });
+
+      expect(received).toEqual([1, 2, 3, 4, 5, 6]);
+    } finally {
+      await pool.query(`DELETE FROM matches WHERE id = $1`, [gapMatchId]);
+    }
+  });
 });
