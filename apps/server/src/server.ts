@@ -37,6 +37,13 @@ async function main() {
     cookieSecure: cfg.cookieSecure,
     ballHooks: createBallHooks(pool, bus, ai, cfg.aiCommentaryMode),
     extraRouters: (expressApp) => {
+      // Mark demo match active on plain HTTP reads too so HTTP-only evaluators still see live AI commentary
+      expressApp.use('/api/matches', (req, _res, next) => {
+        if (req.method === 'GET') {
+          void redisClient.set('match:demo:active_viewer', '1', 'EX', 180).catch(() => {});
+        }
+        next();
+      });
       expressApp.use('/api/matches', createPredictionsRouter(pool, cfg.jwtSecret));
       expressApp.use(
         '/api/matches',

@@ -1,5 +1,7 @@
 # Krikbuzz Live — Real-Time Cricket Match Centre with AI
 
+[![CI](https://github.com/alexsolomathew/krikbuzz/actions/workflows/ci.yml/badge.svg)](https://github.com/alexsolomathew/krikbuzz/actions/workflows/ci.yml)
+
 A mobile-first, horizontally scalable real-time cricket match centre built with **TypeScript, Express, WebSockets (`ws`), PostgreSQL 16, Redis 7, React 19, Tailwind CSS v4, and Caddy 2**. It broadcasts live ball-by-ball updates in under 1 second, recovers missed deliveries without gaps on reconnect, powers atomic per-over predictions and rate-limited AI-moderated chat, and provides strictly grounded AI commentary, innings summaries, and match Q&A.
 
 > **Live Deployment (Oracle Cloud Always Free ARM64 + Caddy HTTPS):** https://krickbizz.duckdns.org/
@@ -34,7 +36,7 @@ A mobile-first, horizontally scalable real-time cricket match centre built with 
 | **M3** | `<1s` WebSocket Fan-Out & Zero-Gap Replay | `/ws?matchId=<id>&since=<seq>` subscribes to Redis event bus before a `REPEATABLE READ READ ONLY` DB snapshot, flushes buffered live events without duplicates, and recovers any client sequence gap via HTTP. | [`apps/server/src/realtime/wsHub.ts`](apps/server/src/realtime/wsHub.ts), [`apps/server/src/routes/matches.ts`](apps/server/src/routes/matches.ts), [`apps/web/src/hooks/useMatchSocket.ts`](apps/web/src/hooks/useMatchSocket.ts) |
 | **M4** | Per-Over Predictions & Live Leaderboard | Predict next over runs (`0-5`, `6-10`, `11+`). Atomic `FOR SHARE` over-start lock (`409` after ball 1), `10`/`3`/`0` scoring on over/innings end, and live `leaderboard_update` WS push. | [`apps/server/src/services/predictionService.ts`](apps/server/src/services/predictionService.ts), [`apps/server/src/routes/predictions.ts`](apps/server/src/routes/predictions.ts), [`apps/web/src/components/PredictionsTab.tsx`](apps/web/src/components/PredictionsTab.tsx) |
 | **M5** | Rate-Limited & AI-Moderated Chat | Stage-1 local blocklist/flood check (`422`), Redis Lua `ZSET` sliding-window limiter (`5` msgs / `10s` → `429`), Stage-2 LLM moderation (`422` blocked / `503` in `strict` mode on AI outage). | [`apps/server/src/routes/chat.ts`](apps/server/src/routes/chat.ts), [`apps/server/src/services/moderationService.ts`](apps/server/src/services/moderationService.ts), [`apps/server/src/services/rateLimitService.ts`](apps/server/src/services/rateLimitService.ts), [`apps/web/src/components/ChatTab.tsx`](apps/web/src/components/ChatTab.tsx) |
-| **M6** | Non-Blocking AI Commentary & Ask the Match | Balls broadcast immediately with `commentary: null`, patched asynchronously via `ball_commentary` (LLM on every ball by default via `AI_COMMENTARY_MODE=all`, optional `high-signal` mode, deterministic templates on fallback). Q&A is rate-limited (`30/min`), falls back to the prior cycle right after rollover, and enforces `MatchSnapshot` + numeric grounding validation. | [`apps/server/src/services/commentaryService.ts`](apps/server/src/services/commentaryService.ts), [`apps/server/src/services/askService.ts`](apps/server/src/services/askService.ts), [`apps/server/src/services/aiClient.ts`](apps/server/src/services/aiClient.ts), [`apps/web/src/components/AskTab.tsx`](apps/web/src/components/AskTab.tsx) |
+| **M6** | Non-Blocking AI Commentary & Ask the Match | Balls broadcast immediately with `commentary: null`, patched asynchronously via `ball_commentary` (LLM on every ball by default via `AI_COMMENTARY_MODE=all`; live VM uses `high-signal` mode to preserve free-tier quota, with deterministic templates on fallback). Q&A is rate-limited (`120/min`), reads only the current live match cycle (no `previousCycle` fallback), and enforces compact T20 `MatchSnapshot` + numeric grounding validation. | [`apps/server/src/services/commentaryService.ts`](apps/server/src/services/commentaryService.ts), [`apps/server/src/services/askService.ts`](apps/server/src/services/askService.ts), [`apps/server/src/services/aiClient.ts`](apps/server/src/services/aiClient.ts), [`apps/web/src/components/AskTab.tsx`](apps/web/src/components/AskTab.tsx) |
 | **M7** | Accessible Mobile-First UI & Admin Simulation | Semantic landmarks, keyboard-navigable `role="tablist"` (`ArrowLeft`/`ArrowRight`), `aria-live="polite"` scoreboard, and admin ball simulation endpoint & UI toolbar. | [`apps/web/src/App.tsx`](apps/web/src/App.tsx), [`apps/web/src/components/ScoreboardHeader.tsx`](apps/web/src/components/ScoreboardHeader.tsx), [`apps/server/src/routes/matches.ts`](apps/server/src/routes/matches.ts) |
 | **G1** | Horizontal WS Scaling (`api-1` + `api-2`) | Caddy 2 round-robin load balancing across two stateless API containers synced via Redis `PSUBSCRIBE match:*:events`, with a dedicated `simulator` worker and Postgres advisory lock (`88421`) for safe concurrent startup. | [`docker-compose.yml`](docker-compose.yml), [`infra/Caddyfile`](infra/Caddyfile), [`apps/server/src/realtime/redisEventBus.ts`](apps/server/src/realtime/redisEventBus.ts), [`apps/server/src/simulator.ts`](apps/server/src/simulator.ts), [`apps/server/src/db/migrate.ts`](apps/server/src/db/migrate.ts) |
 | **G2** | AI Innings Summary | Emits 3 grounded highlight bullets via `{ type: "innings_summary", innings, highlights }` at the end of each innings (with deterministic fallback). | [`apps/server/src/services/commentaryService.ts`](apps/server/src/services/commentaryService.ts), [`apps/web/src/components/LiveFeedTab.tsx`](apps/web/src/components/LiveFeedTab.tsx) |
@@ -142,7 +144,7 @@ All runtime variables are defined in [`.env.example`](.env.example), [`apps/serv
 | `LLM_FALLBACK_KEY` | `""` (empty) | Bearer key for `LLM_FALLBACK_URL`. |
 | `LLM_FALLBACK_MODEL` | `llama-3.1-8b-instant` | Model ID sent to `LLM_FALLBACK_URL`. |
 | `AI_COMMENTARY_MODE` | `all` | `'all'` invokes AI commentary on every ball (default); `'high-signal'` limits LLM commentary calls to wickets, 4s, 6s, and over-end to throttle free-tier RPM. |
-| `SIM_INTERVAL_MS` | `2500` | Simulator cadence in milliseconds (`500–3000`). |
+| `SIM_INTERVAL_MS` | `2500` | Simulator cadence in milliseconds (`100–3000`; live VM runs `3000` to stay gentle on free-tier AI RPM). |
 | `VAPID_PUBLIC_KEY` | `""` (empty) | Optional VAPID public key (`npx web-push generate-vapid-keys`) for Web Push wicket alerts (`B2`). |
 | `VAPID_PRIVATE_KEY` | `""` (empty) | Optional VAPID private key paired with `VAPID_PUBLIC_KEY`. |
 | `VAPID_SUBJECT` | `mailto:admin@krikbuzz.local` | Contact URI for Web Push VAPID claims. |
@@ -159,7 +161,7 @@ All runtime variables are defined in [`.env.example`](.env.example), [`apps/serv
 ## 5. Evaluator & Human Walkthrough Guide
 
 ### Seeded Accounts
-Startup migrations ([`apps/server/src/db/migrate.ts`](apps/server/src/db/migrate.ts)) idempotently seed the `demo` match (`IND` vs `AUS`, 5 overs per innings) and two accounts:
+Startup migrations ([`apps/server/src/db/migrate.ts`](apps/server/src/db/migrate.ts)) idempotently seed the `demo` match (`IND` vs `AUS`, **20 overs per innings — T20**) and two accounts:
 
 | Role | Email | Password |
 |---|---|---|
@@ -170,7 +172,7 @@ Startup migrations ([`apps/server/src/db/migrate.ts`](apps/server/src/db/migrate
 
 1. **Live Feed (`Live` tab):**
    - Open the app. The sticky scoreboard header immediately displays the live score, overs, current run rate (`CRR`), target/runs needed in Innings 2, recent delivery pills, and `LIVE` connection badge.
-   - New deliveries arrive every **2.5s** from `simulator`. Notice each ball renders immediately (using deterministic text while `commentary` is `null`), then upgrades seamlessly when the async `ball_commentary` patch arrives for high-signal balls (wickets, 4s, 6s, over-end).
+   - New deliveries arrive every **2.5s** by default (`3.0s` on the live VM) from `simulator`. Each ball renders immediately (using deterministic text while `commentary` is `null`), then upgrades seamlessly when the async `ball_commentary` patch arrives (every ball when `AI_COMMENTARY_MODE=all`, or high-signal balls — wickets, 4s, 6s, over-end — when `AI_COMMENTARY_MODE=high-signal` as on the live VM).
    - At the end of an innings, a highlighted **Innings AI Highlights** card displays 3 grounded bullet points (`G2`).
 
 2. **Reconnect Replay (`?since=<seq>`):**
@@ -254,7 +256,7 @@ npm test
 npm run build
 ```
 
-All **13 test files (67 tests)** run against real domain logic, PostgreSQL transactions, Redis Pub/Sub, and HTTP/WS contracts (`apps/server/test/*.test.ts`).
+All **14 test files (69 tests)** run against real domain logic, PostgreSQL transactions, Redis Pub/Sub, and HTTP/WS contracts (`apps/server/test/*.test.ts`).
 
 ### Load & Latency SLA Verification (Grafana k6)
 
@@ -325,9 +327,9 @@ All **13 test files (67 tests)** run against real domain logic, PostgreSQL trans
 
 ### In-App AI Guardrails & Grounding
 - **Non-Blocking Ball Commentary (`M6a`):** Deliveries persist and broadcast with `commentary: null` first so LLM latency never impacts the `<1s` delivery SLA. By default (`AI_COMMENTARY_MODE=all`), every ball invokes the configured AI client asynchronously; operators can set `AI_COMMENTARY_MODE=high-signal` to restrict LLM calls to wickets, 4s, 6s, and over-end. LLM timeouts or unconfigured clients fall back immediately to deterministic cricket templates.
-- **Strictly Grounded Q&A (`M6b`):** `buildMatchSnapshot` aggregates verified stats from PostgreSQL for the active cycle. Out-of-scope questions (weather, umpires, historical tournaments, future winner predictions) are refused before any LLM call, and `isGroundedAnswer` validates every numeric token in an LLM reply against numbers present in `MatchSnapshot` (falling back to the deterministic engine on any mismatch).
-- **Two-Stage Chat Moderation (`M5`):** Fast deterministic blocklist/spam checks run before consuming a user's Redis rate-limit slot or LLM quota; LLM moderation runs only on rate-limit-approved messages, honoring `MODERATION_FAIL_MODE` (`local-fallback` vs `strict`).
+- **Strictly Grounded Q&A (`M6b`):** `buildMatchSnapshot` aggregates verified stats from PostgreSQL for the **current live cycle only** (no `previousCycle` fallback). The LLM classifies match relevance first using a compact T20 payload (`buildCompactAskPayload`) with a strict refusal prompt for unrelated/generic questions; `isGroundedAnswer` validates every numeric token against numbers present in `MatchSnapshot` (falling back to the deterministic engine with typo normalization, fuzzy surname matching, and `OUT_OF_SCOPE_PATTERN` on any mismatch or LLM outage).
+- **Two-Stage Chat Moderation (`M5`):** Fast deterministic blocklist/NSFW/flood checks run before consuming a user's Redis rate-limit slot or LLM quota; LLM moderation (`3.5s` timeout) runs only on rate-limit-approved messages, honoring `MODERATION_FAIL_MODE` (`local-fallback` vs `strict`).
 
 ### Engineering Verification Log
-- Built via Test-Driven Development (TDD) with red/green verification across 13 Vitest suites covering scoring math, prediction locking/scoring, moderation, grounding, Redis Pub/Sub, zero-gap WS replay, and HTTP/WS integration contracts.
-- Verified with `npm test`, TypeScript + Vite production builds (`npm run build`), clean-room multi-container Docker Compose verification (`api-1`, `api-2`, `simulator`, `caddy`, `postgres`, `redis`), and Grafana k6 50-VU SLA load testing (`tests/k6/ws-50-sla.js`).
+- Built via Test-Driven Development (TDD) with red/green verification across **14 Vitest suites (69 tests)** covering scoring math, prediction locking/scoring, moderation, grounding, Redis Pub/Sub, zero-gap WS replay, AI failover, and HTTP/WS integration contracts.
+- Verified with `npm test`, TypeScript + Vite production builds (`npm run build`), clean-room multi-container Docker Compose verification (`api-1`, `api-2`, `simulator`, `caddy`, `postgres`, `redis`), Grafana k6 `50/1,000/5,000`-VU Oracle VM benchmarks, and a 50-client external TLS WebSocket SLA probe (`avg 12ms` / `max 14ms` fan-out spread, `0` gaps).

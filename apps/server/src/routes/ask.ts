@@ -11,7 +11,7 @@ const askSchema = z.object({
   question: z.string().trim().min(2).max(300),
 });
 
-const ASK_RATE_LIMIT = 30;
+const ASK_RATE_LIMIT = 120;
 const ASK_RATE_WINDOW_MS = 60_000;
 const noopMiddleware: RequestHandler = (_req, _res, next) => next();
 

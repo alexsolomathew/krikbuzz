@@ -213,7 +213,7 @@ describe('Ask the match grounding & refusal', () => {
     }
   });
 
-  it('enforces 30 requests per 60s rate limit when rateLimiter is configured', async () => {
+  it('enforces 120 requests per 60s rate limit when rateLimiter is configured', async () => {
     const limiter = new InMemoryRateLimiter();
     const limitedApp = createApp({
       pool,
@@ -223,7 +223,7 @@ describe('Ask the match grounding & refusal', () => {
     });
 
     // Rotating :id segments must NOT bypass the actor-scoped rate limit (ratelimit:ask:<actor>)
-    for (let i = 0; i < 30; i += 1) {
+    for (let i = 0; i < 120; i += 1) {
       const res = await request(limitedApp)
         .post(`/api/matches/${i === 0 ? TEST_MATCH_ID : `fake-match-${i}`}/ask`)
         .set('X-Forwarded-For', '203.0.113.10')
