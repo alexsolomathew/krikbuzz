@@ -159,28 +159,42 @@ sequenceDiagram
 
 ## 4. AI Grounding, Non-Blocking Commentary & Moderation Architecture
 
-### 4.1 Non-Blocking Commentary & High-Signal Gating
+### 4.1 Non-Blocking Commentary, Viewer-Aware Gating & High-Signal Mode
 - `emitBall` commits the ball to PostgreSQL and calls `bus.publish(matchId, { type: 'ball', ..., scorecard })` **before** invoking `onBallCreated` (`enqueueBallCommentary`). Clients receive deliveries in `<50ms` with `commentary: null`—an LLM outage or 4s timeout never delays live score updates.
-- `enqueueBallCommentary` only invokes the LLM on **high-signal deliveries** (`is_wicket || runs_bat >= 4 || (is_legal && ball_in_over === 6)`). Routine 0/1/2/3-run balls use deterministic cricket templates (`generateFallbackCommentary`), keeping free-tier Gemini/Groq RPM/RPD budgets well under quota.
-- When Gemini (`gemini-2.5-flash`) is unavailable or unconfigured, `createAIClient` tries `LLM_FALLBACK_URL` (OpenAI-compatible) before falling back to deterministic templates.
+- `enqueueBallCommentary` persists `commentary_source` (`'ai'` | `'template'`) on every ball and supports `AI_COMMENTARY_MODE=high-signal` (calling the LLM on wickets, 4s, 6s, and end-of-over) as well as a Redis viewer-aware gate (`match:<id>:active_viewer`, TTL `90s` refreshed on WS connect and `pong` heartbeats) so zero LLM quota is wasted while no viewers are connected.
+- `createAIClient` tries Gemini (`gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` on `429` with a `60s` per-model cooldown skip) before trying `LLM_FALLBACK_URL` (OpenAI-compatible, e.g., `free.ai` `qwen7b` or Groq `qwen/qwen3.8-27b`) and deterministic templates.
 
 ### 4.2 Strictly Grounded "Ask the Match" & Innings Summaries
-- **`buildMatchSnapshot`:** Queries PostgreSQL for the active cycle's balls and computes the authoritative `MatchScorecard`, `topScorer`, `topBowler`, and `totalBallsRecorded`.
-- **Pre-LLM Refusal:** `OUT_OF_SCOPE_PATTERN` (`weather|temperature|pitch report|umpire|crowd|salary|career|2023|world cup|who will win`) short-circuits off-topic or speculative prompts immediately.
+- **`buildMatchSnapshot`:** Queries PostgreSQL for the **current live cycle's** balls only (no `previousCycle` fallback) and computes the authoritative `MatchScorecard`, `topScorer`, `topBowler`, `lastSix`, `lastFour`, `lastWicket`, and `totalBallsRecorded`.
+- **LLM-First Classification with Compact Payload:** Sends a compact T20 snapshot (`buildCompactAskPayload`) to the LLM first so heavy typos and phrasing are handled natively, with a strict refusal prompt for unrelated/generic questions.
 - **Post-Generation Numeric Grounding Guard (`isGroundedAnswer`):** Extracts every numeric token (`\b\d+(?:\.\d+)?\b`) from the LLM response and verifies each exists in `JSON.stringify(snapshot)` (or basic cricket constants `{1, 2, 4, 6}`). Any hallucinated number triggers a silent fallback to `deterministicAnswer(question, snapshot)`.
+- **Deterministic Outage Fallback:** Handles `OUT_OF_SCOPE_PATTERN` (`weather`, `who would/will win`, `centuries`, `career`, etc.), typo normalization + Levenshtein surname matching, `best player from each team`, and `last six/four/wicket` strictly from the live DB snapshot.
 - **Innings Summary (`G2`):** Summarizes `innings`, `runs`, `wickets`, `overs`, `runRate`, `topBatter`, and `topBowler` in JSON mode (`3` bullets), with a 3-bullet deterministic fallback if parsing fails or fewer than 3 bullets return.
 
 ### 4.3 Two-Stage Chat Moderation & Rate Limiting
 Implemented in [`apps/server/src/routes/chat.ts`](apps/server/src/routes/chat.ts) and [`apps/server/src/services/moderationService.ts`](apps/server/src/services/moderationService.ts):
-1. **Stage 1 (`moderateLocalChatText`):** Runs first (zero cost). Rejects empty text, 12+ repeated-character floods, multi-URL spam, and explicit profanity/harassment patterns with `422` **without** consuming the user's rate-limit slot or LLM quota.
+1. **Stage 1 (`moderateLocalChatText`):** Runs first (zero cost). Rejects empty text, 12+ repeated-character floods, multi-URL spam, explicit NSFW/profanity stems, obfuscated variants, and Hindi/English slurs with `422` **without** consuming the user's rate-limit slot or LLM quota.
 2. **Sliding-Window Rate Limit (`createRedisRateLimiter`):** Atomic Redis Lua script (`ZREMRANGEBYSCORE` + `ZCARD` + `ZADD` + `PEXPIRE`) enforces `5` messages per `10,000 ms` per `(matchId, userId)` across `api-1` and `api-2`, returning `429`.
-3. **Stage 2 (`moderateWithLLM`):** Runs only on rate-limit-approved messages (`3s` timeout, JSON `{ allowed, reason }`). When the LLM is unreachable or returns malformed JSON:
+3. **Stage 2 (`moderateWithLLM`):** Runs only on rate-limit-approved messages (`3.5s` timeout, JSON `{ allowed, reason }`), explicitly blocking hate speech, slurs, threats, profanity, sexual/explicit/NSFW content, harassment, or spam. When the LLM is unreachable or returns malformed JSON:
    - `MODERATION_FAIL_MODE=local-fallback` (default): permits messages that already passed Stage 1.
    - `MODERATION_FAIL_MODE=strict`: fails closed with HTTP `503`.
 
 ---
 
-## 5. 100,000-Fan Scaling Bottleneck Analysis & Mitigation Trade-Offs
+## 5. Verified Benchmarks & 100,000-Fan Scaling Analysis
+
+### 5.1 Oracle Cloud Always Free VM Benchmarks (2 OCPUs ARM64, 11 GiB RAM)
+
+| Run | Script & Target | Checks Passed | HTTP Failed | Latency / Fan-Out | Notes |
+|---|---|---|---|---|---|
+| **50 VUs (SLA)** | `tests/k6/ws-50-sla.js` (`http://caddy` / `ws://caddy`, AI active) | **`100.00%`** (`300/300`) | **`0.00%`** (`0/100`) | `ball_fanout_ms p(95)=19ms` (max `26ms`), `http_req_duration p(95)=66.19ms` | `seq_gaps=0`, `reconnect_recovered=200` |
+| **1,000 VUs** | `tests/k6/stress-scale.js` (`https://krickbizz.duckdns.org` real TLS) | **`100.00%`** (`5,910/5,910`) | **`0.00%`** (`0/2,955`) | `http_req_duration p(95)=569.85ms`, `ws_connecting p(95)=1.30s` | `166,885` WS msgs (`2,232/s`), `117 MB` |
+| **5,000 VUs** | `stress-5000.js` (`https://krickbizz.duckdns.org` real TLS, peak `4,833`) | **`99.92%`** (`10,979/10,987`) | **`0.18%`** (`13/7,123`) | `http_req_duration p(95)=8.17s` (med `605ms`), `ws_connecting p(95)=33.16s` | `445,306` WS msgs (`4,241/s`), `325 MB` |
+
+> **Benchmark caveats (honest floor, not ceiling):**
+> - Both the `1,000-VU` and `5,000-VU` `k6` generators ran **on the same 2-core VM** as Caddy, `api-1`, `api-2`, PostgreSQL, Redis, and `simulator`, so CPU saturation appears earlier than it would with external clients.
+> - Every socket connected with `since=0` (full replay), which is heavier than normal reconnects sending their last `seq`.
+> - **What breaks first at 100k fans:** **Per-socket CPU for WebSocket connect and replay first**, then PostgreSQL on reconnect storms — mitigated by gap-query coalescing (`inflightGapQueries`), Redis Pub/Sub, short-lived caching, and adding stateless API instances behind Caddy.
 
 Scaling from the current 2-instance setup (`~1k–5k` concurrent fans) to **100,000 concurrent fans** on a single match exposes five concrete bottlenecks:
 
