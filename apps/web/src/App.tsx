@@ -98,11 +98,29 @@ export function App() {
       const rawData = window.atob(base64);
       const applicationServerKey = new Uint8Array([...rawData].map((c) => c.charCodeAt(0)));
       const reg = await navigator.serviceWorker.ready;
+      const existing = await reg.pushManager.getSubscription();
+      if (existing) {
+        try {
+          await api.subscribePush(existing.toJSON(), token);
+          setPushState('Alerts On');
+          return;
+        } catch {
+          await existing.unsubscribe().catch(() => {});
+        }
+      }
       const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
       await api.subscribePush(sub.toJSON(), token);
       setPushState('Alerts On');
-    } catch {
-      setPushState('Failed');
+    } catch (err) {
+      console.error('[push]', err);
+      const name = err instanceof Error ? err.name : '';
+      if (name === 'AbortError') {
+        setPushState('Use Chrome/Phone');
+      } else if (err instanceof ApiError) {
+        setPushState(`Failed (${err.status})`);
+      } else {
+        setPushState('Failed');
+      }
     }
   };
 
