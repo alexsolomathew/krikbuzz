@@ -3,9 +3,11 @@
 A mobile-first, horizontally scalable real-time cricket match centre built with **TypeScript, Express, WebSockets (`ws`), PostgreSQL 16, Redis 7, React 19, Tailwind CSS v4, and Caddy 2**. It broadcasts live ball-by-ball updates in under 1 second, recovers missed deliveries without gaps on reconnect, powers atomic per-over predictions and rate-limited AI-moderated chat, and provides strictly grounded AI commentary, innings summaries, and match Q&A.
 
 > **Live Deployment (Oracle Cloud Always Free ARM64 + Caddy HTTPS):** https://krickbizz.duckdns.org/
-> - **AI Fallback Chain:** Gemini (`gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` on `429` with `60s` cooldown skip) → OpenAI-compatible fallback (**Groq `qwen/qwen3.8-27b`**) → deterministic templates/engine (`commentary_source`: `ai` vs `template` persisted per ball).
+> - **Match Format:** **T20 (`20` overs/innings)** — `India vs Australia · T20 Live` with continuous simulator loop.
+> - **Viewer-Aware AI & Fallback Chain:** Simulator skips AI commentary/summary when zero WebSocket viewers are connected (`match:<id>:active_viewer` Redis TTL `90s`). Chain: Gemini (`gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` on `429` with `60s` cooldown skip) → OpenAI-compatible fallback (`LLM_FALLBACK_*`, e.g., **free.ai `qwen7b`** / **Groq `qwen/qwen3.8-27b`**) → deterministic templates/engine (`commentary_source`: `ai` vs `template` persisted per ball).
+> - **Current-Cycle-Only Grounded Ask:** Compact T20 match snapshot sent to LLM (reads only the current live cycle; no `previousCycle` fallback) with typo normalization, fuzzy surname matching, and strict numeric grounding validation.
 > - **50-VU `k6` (live VM with AI active, `ws-50-sla.js`):** `300/300` checks (`100%`), `ball_fanout_ms p(95)=19ms`, `seq_gaps=0`, `reconnect_recovered=200`, `http_req_duration p(95)=66.19ms`, `0.00%` failed.
-> - **Unit/Integration Tests:** `14` test files, `69` tests passing (`vitest`).
+> - **Unit/Integration Tests:** `14` test files, `69` tests (`vitest`).
 
 ---
 

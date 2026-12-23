@@ -256,6 +256,29 @@ function deterministicAnswer(question: string, snapshot: MatchSnapshot): string 
   return 'I cannot answer that reliably from the recorded match data. Try asking about the current score, overs, run rate, target, wickets, boundaries, a specific player, top scorer, or leading bowler.';
 }
 
+function buildCompactAskPayload(snapshot: MatchSnapshot) {
+  const compactInn = (inn: MatchSnapshot['scorecard']['innings1']) => ({
+    s: `${inn.runs}/${inn.wickets} (${inn.overs}ov, RR ${inn.runRate})`,
+    bat: inn.batting.map((b) => `${b.name}:${b.runs}(${b.balls}) ${b.fours}x4 ${b.sixes}x6 SR${b.strikeRate}${b.out ? ` out(${b.dismissal ?? 'out'})` : '*'}`),
+    bowl: inn.bowling.map((bw) => `${bw.name}:${bw.wickets}/${bw.runs} (${bw.overs}ov, Econ${bw.economy})`),
+    fow: inn.fallOfWickets.map((w) => `${w.wicket}-${w.score} ${w.batter}(${w.over})`),
+    recent: inn.recentBalls.map((r) => r.label).join(','),
+  });
+  return {
+    teams: `${snapshot.match.teamA} vs ${snapshot.match.teamB} (${snapshot.match.oversLimit}ov)`,
+    curInn: snapshot.scorecard.currentInnings,
+    target: snapshot.scorecard.targetRuns,
+    result: snapshot.scorecard.resultText,
+    topBat: snapshot.topScorer,
+    topBowl: snapshot.topBowler,
+    last6: snapshot.lastSix,
+    last4: snapshot.lastFour,
+    lastWkt: snapshot.lastWicket,
+    inn1: compactInn(snapshot.scorecard.innings1),
+    inn2: snapshot.scorecard.innings2.legalBalls > 0 || snapshot.scorecard.innings2.runs > 0 ? compactInn(snapshot.scorecard.innings2) : null,
+  };
+}
+
 function isGroundedAnswer(reply: string, snapshot: MatchSnapshot): boolean {
   const snapshotJson = JSON.stringify(snapshot);
   const allowedNumbers = new Set(snapshotJson.match(/\d+(?:\.\d+)?/g) ?? []);
@@ -298,7 +321,7 @@ export async function answerMatchQuestion(
     try {
       const llmReply = await ai.generateText(
         systemPrompt,
-        `MATCH_DATA:\n${JSON.stringify(snapshot)}\n\nQUESTION: ${question}`,
+        `MATCH_DATA:\n${JSON.stringify(buildCompactAskPayload(snapshot))}\n\nQUESTION: ${question}`,
         { maxTokens: 300, timeoutMs: 5000 }
       );
       const trimmedReply = llmReply?.replace(/\s+/g, ' ').trim();
