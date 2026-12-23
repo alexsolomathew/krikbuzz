@@ -37,7 +37,7 @@ export async function runMigrationsAndSeed(pool: Pool): Promise<void> {
 
     await client.query(
       `INSERT INTO matches (id, title, team_a, team_b, overs_limit, status)
-       VALUES ('demo', 'India vs Australia · T5 Blitz', 'IND', 'AUS', 5, 'live')
+       VALUES ('demo', 'India vs Australia · T20 Live', 'IND', 'AUS', 20, 'live')
        ON CONFLICT (id) DO NOTHING`
     );
 

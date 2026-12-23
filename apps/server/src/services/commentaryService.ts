@@ -117,7 +117,7 @@ export async function enqueueInningsSummary(
   shouldCallAI?: () => Promise<boolean>
 ): Promise<void> {
   const matchRes = await pool.query<{ overs_limit: number }>(`SELECT overs_limit FROM matches WHERE id = $1`, [matchId]);
-  const oversLimit = matchRes.rows[0]?.overs_limit ?? 5;
+  const oversLimit = matchRes.rows[0]?.overs_limit ?? 20;
   const ballsRes = await pool.query<BallRow>(
     `SELECT cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs,
             is_wicket, wicket_kind, dismissed_player, striker, non_striker, bowler, commentary

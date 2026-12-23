@@ -28,7 +28,7 @@ export function PredictionsTab({
   const [busy, setBusy] = useState(false);
 
   const nextOver = match?.scorecard.nextPredictableOver ?? 1;
-  const oversLimit = match?.oversLimit ?? 5;
+  const oversLimit = match?.oversLimit ?? 20;
   const canPredict = Boolean(match) && nextOver <= oversLimit;
 
   useEffect(() => {
