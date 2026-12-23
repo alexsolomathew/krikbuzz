@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Eye, EyeOff } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import type { User } from '../types';
 
@@ -13,6 +14,7 @@ export function AuthModal({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -23,8 +25,8 @@ export function AuthModal({
     try {
       const res =
         mode === 'login'
-          ? await api.login(email, password)
-          : await api.signup(email, password, name);
+          ? await api.login(email.trim(), password)
+          : await api.signup(email.trim(), password, name.trim());
       onAuth(res.token, res.user);
       onClose();
     } catch (err) {
@@ -65,15 +67,25 @@ export function AuthModal({
             onChange={(e) => setEmail(e.target.value)}
             className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
           />
-          <input
-            type="password"
-            required
-            minLength={6}
-            placeholder="Password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-          />
+          <div className="relative">
+            <input
+              type={showPassword ? 'text' : 'password'}
+              required
+              minLength={6}
+              placeholder="Password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 pr-10 text-sm text-white"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((prev) => !prev)}
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+            >
+              {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            </button>
+          </div>
           {error && <p className="text-xs text-rose-400" role="alert">{error}</p>}
           <button
             type="submit"
