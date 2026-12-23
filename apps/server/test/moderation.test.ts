@@ -163,6 +163,9 @@ describe('createAIClient', () => {
     expect(moderateLocalChatText('sex').allowed).toBe(false);
     expect(moderateLocalChatText('porn').allowed).toBe(false);
     expect(moderateLocalChatText('desi porn').allowed).toBe(false);
+    expect(moderateLocalChatText('moher fucker').allowed).toBe(false);
+    expect(moderateLocalChatText('f u c k you').allowed).toBe(false);
+    expect(moderateLocalChatText('desi fan').allowed).toBe(true);
     expect(moderateLocalChatText('what a win for Essex!').allowed).toBe(true);
     expect(moderateLocalChatText('sixth over coming up').allowed).toBe(true);
   });
