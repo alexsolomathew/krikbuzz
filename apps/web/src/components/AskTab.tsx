@@ -21,13 +21,30 @@ interface SpeechRecognitionLike {
 }
 
 export function AskTab({ matchId }: { matchId: string }) {
+  const storageKey = `krikbuzz:ask:${matchId}`;
   const [question, setQuestion] = useState('');
-  const [qaList, setQaList] = useState<Array<{ id: number; q: string; a: string }>>([]);
+  const [qaList, setQaList] = useState<Array<{ id: number; q: string; a: string }>>(() => {
+    try {
+      const raw = sessionStorage.getItem(storageKey);
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      return Array.isArray(parsed) ? (parsed as Array<{ id: number; q: string; a: string }>) : [];
+    } catch {
+      return [];
+    }
+  });
   const [listening, setListening] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const recRef = useRef<SpeechRecognitionLike | null>(null);
-  const nextQaIdRef = useRef(0);
+  const nextQaIdRef = useRef(qaList.reduce((m, item) => Math.max(m, item.id || 0), 0));
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(storageKey, JSON.stringify(qaList.slice(0, 30)));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [qaList, storageKey]);
 
   useEffect(() => {
     return () => {
@@ -101,14 +118,25 @@ export function AskTab({ matchId }: { matchId: string }) {
 
   return (
     <div className="space-y-3.5 rounded-2xl border border-slate-800/80 bg-[#0b1422]/85 p-4 shadow-lg sm:p-5">
-      <div>
-        <div className="flex items-center gap-2 text-sm font-bold text-white">
-          <Sparkles className="h-4 w-4 text-emerald-400" />
-          Ask the Match
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <div className="flex items-center gap-2 text-sm font-bold text-white">
+            <Sparkles className="h-4 w-4 text-emerald-400" />
+            Ask the Match
+          </div>
+          <p className="mt-0.5 text-xs text-slate-400">
+            Grounded strictly in live ball-by-ball data — typos welcome.
+          </p>
         </div>
-        <p className="mt-0.5 text-xs text-slate-400">
-          Grounded strictly in live ball-by-ball data — typos welcome.
-        </p>
+        {qaList.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setQaList([])}
+            className="shrink-0 rounded-lg border border-slate-700/80 px-2 py-1 text-[11px] font-medium text-slate-400 transition hover:border-slate-500 hover:text-white"
+          >
+            Clear
+          </button>
+        )}
       </div>
 
       <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5">

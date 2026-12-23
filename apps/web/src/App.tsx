@@ -53,6 +53,15 @@ export function App() {
           setUser(null);
         }
       });
+
+    if ('serviceWorker' in navigator && 'PushManager' in window) {
+      void navigator.serviceWorker.ready
+        .then((reg) => reg.pushManager.getSubscription())
+        .then((sub) => {
+          if (sub) setPushState('Alerts On');
+        })
+        .catch(() => {});
+    }
   }, []);
 
   const handleSimulate = async (body: Record<string, unknown>) => {
@@ -83,6 +92,14 @@ export function App() {
         setPushState('Push unsupported');
         return;
       }
+      const reg = await navigator.serviceWorker.ready;
+      const existing = await reg.pushManager.getSubscription();
+      // Toggle off when alerts are already enabled
+      if (existing && pushState === 'Alerts On') {
+        await existing.unsubscribe().catch(() => {});
+        setPushState('');
+        return;
+      }
       const perm = await Notification.requestPermission();
       if (perm !== 'granted') {
         setPushState('Denied');
@@ -97,8 +114,6 @@ export function App() {
       const base64 = (publicKey + padding).replace(/-/g, '+').replace(/_/g, '/');
       const rawData = window.atob(base64);
       const applicationServerKey = new Uint8Array([...rawData].map((c) => c.charCodeAt(0)));
-      const reg = await navigator.serviceWorker.ready;
-      const existing = await reg.pushManager.getSubscription();
       if (existing) {
         try {
           await api.subscribePush(existing.toJSON(), token);
