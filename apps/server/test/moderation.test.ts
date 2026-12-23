@@ -157,4 +157,13 @@ describe('createAIClient', () => {
     });
     expect(await failing.generateText('sys', 'usr')).toBeNull();
   });
+
+  it('blocks explicit NSFW and Hindi/English slurs while avoiding Scunthorpe false positives', async () => {
+    const { moderateLocalChatText } = await import('../src/services/moderationService.js');
+    expect(moderateLocalChatText('sex').allowed).toBe(false);
+    expect(moderateLocalChatText('porn').allowed).toBe(false);
+    expect(moderateLocalChatText('desi porn').allowed).toBe(false);
+    expect(moderateLocalChatText('what a win for Essex!').allowed).toBe(true);
+    expect(moderateLocalChatText('sixth over coming up').allowed).toBe(true);
+  });
 });
