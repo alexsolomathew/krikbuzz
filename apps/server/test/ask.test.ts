@@ -399,6 +399,13 @@ describe('Ask the match grounding & refusal', () => {
         .send({ question: 'how many rns did shrma get' });
       expect(typoPlayer.status).toBe(200);
       expect(typoPlayer.body.answer).toContain('R. Sharma: 6 runs');
+
+      const bestEach = await request(app)
+        .post(`/api/matches/${matchId}/ask`)
+        .send({ question: 'best player from each team' });
+      expect(bestEach.status).toBe(200);
+      expect(bestEach.body.answer).toContain('IND: R. Sharma');
+      expect(bestEach.body.answer).toContain('AUS: not batted yet');
     } finally {
       await pool.query(`DELETE FROM matches WHERE id = $1`, [matchId]);
     }

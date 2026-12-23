@@ -48,7 +48,9 @@ async function main() {
   });
 
   const server = http.createServer(app);
-  const hub = attachWebSocketHub(server, pool, bus);
+  const hub = attachWebSocketHub(server, pool, bus, (matchId) => {
+    void redisClient.set(`match:${matchId}:active_viewer`, '1', 'EX', 90).catch(() => {});
+  });
 
   server.listen(cfg.port, () => {
     console.log(`[${cfg.instanceId}] Krikbuzz server listening on :${cfg.port}`);

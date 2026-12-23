@@ -169,6 +169,14 @@ describe('Commentary & Innings Summary', () => {
     const clippedRow = await pool.query(`SELECT commentary, commentary_source FROM balls WHERE match_id = $1 AND seq = 2`, [TEST_MATCH_ID]);
     expect(clippedRow.rows[0].commentary).toBe(generateFallbackCommentary(singleBall));
     expect(clippedRow.rows[0].commentary_source).toBe('template');
+
+    const skippedAi: AIClient = {
+      generateText: vi.fn().mockResolvedValue('Should never be called with zero viewers.'),
+    };
+    await enqueueBallCommentary(pool, bus, TEST_MATCH_ID, singleBall, skippedAi, 'all', async () => false);
+    expect(skippedAi.generateText).not.toHaveBeenCalled();
+    const skippedRow = await pool.query(`SELECT commentary_source FROM balls WHERE match_id = $1 AND seq = 2`, [TEST_MATCH_ID]);
+    expect(skippedRow.rows[0].commentary_source).toBe('template');
   });
 
   it('publishes 3 grounded highlights at innings end', async () => {

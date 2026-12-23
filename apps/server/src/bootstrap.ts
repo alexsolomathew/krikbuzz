@@ -38,17 +38,20 @@ export function createBallHooks(
   pool: Pool,
   bus: EventBus,
   ai?: AIClient,
-  commentaryMode: CommentaryMode = 'all'
+  commentaryMode: CommentaryMode = 'all',
+  shouldCallAI?: (matchId: string) => Promise<boolean>
 ): EmitBallHooks {
   return {
     onOverCompleted: (matchId, cycle, innings, overNum) =>
       scoreCompletedOver(pool, bus, matchId, cycle, innings, overNum),
     onBallCreated: (matchId, ball) => {
-      void enqueueBallCommentary(pool, bus, matchId, ball, ai, commentaryMode).catch(console.error);
+      const check = shouldCallAI ? () => shouldCallAI(matchId) : undefined;
+      void enqueueBallCommentary(pool, bus, matchId, ball, ai, commentaryMode, check).catch(console.error);
       void notifyWicketSubscribers(pool, matchId, ball).catch(console.error);
     },
     onInningsCompleted: (matchId, cycle, innings) => {
-      void enqueueInningsSummary(pool, bus, matchId, cycle, innings, ai).catch(console.error);
+      const check = shouldCallAI ? () => shouldCallAI(matchId) : undefined;
+      void enqueueInningsSummary(pool, bus, matchId, cycle, innings, ai, check).catch(console.error);
     },
   };
 }

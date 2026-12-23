@@ -18,9 +18,15 @@ const BALL_SELECT_COLUMNS = `cycle, seq, innings, over_num, ball_in_over, is_leg
  * Attaches the `/ws` WebSocket server to an HTTP server with zero-gap
  * buffer-then-flush snapshot replay, 25s ping heartbeat, and 1MB backpressure cutoff.
  */
-export function attachWebSocketHub(server: http.Server, pool: Pool, bus: EventBus): { close(): void } {
+export function attachWebSocketHub(
+  server: http.Server,
+  pool: Pool,
+  bus: EventBus,
+  onViewerActivity?: (matchId: string) => void
+): { close(): void } {
   const wss = new WebSocketServer({ noServer: true });
   const aliveMap = new WeakMap<WebSocket, boolean>();
+  const socketMatchMap = new WeakMap<WebSocket, string>();
   const inflightGapQueries = new Map<string, Promise<BallRow[]>>();
 
   // Single-flight coalescing so 1,000 sockets hitting the same dropped seq trigger only 1 DB query
@@ -71,9 +77,15 @@ export function attachWebSocketHub(server: http.Server, pool: Pool, bus: EventBu
 
   wss.on('connection', async (ws: WebSocket, parsedUrl: URL) => {
     aliveMap.set(ws, true);
-    ws.on('pong', () => aliveMap.set(ws, true));
 
     const matchId = parsedUrl.searchParams.get('matchId') ?? 'demo';
+    socketMatchMap.set(ws, matchId);
+    onViewerActivity?.(matchId);
+    ws.on('pong', () => {
+      aliveMap.set(ws, true);
+      const mId = socketMatchMap.get(ws);
+      if (mId) onViewerActivity?.(mId);
+    });
     const sinceParam = Number(parsedUrl.searchParams.get('since') ?? '0');
     const since =
       Number.isFinite(sinceParam) && sinceParam > 0 ? Math.min(MAX_INT32, Math.floor(sinceParam)) : 0;

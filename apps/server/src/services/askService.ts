@@ -209,6 +209,17 @@ function deterministicAnswer(question: string, snapshot: MatchSnapshot): string 
     }
     return 'New match just started (no balls bowled yet in this cycle).';
   }
+  if (
+    /(?:best|top|leading)\s+(?:player|batter|batsman|performer)\s+(?:from|of|for|in)\s+(?:each|both)\s+teams?|both\s+teams?\s+(?:best|top)/i.test(
+      q
+    )
+  ) {
+    const topA = [...snapshot.scorecard.innings1.batting].sort((a, b) => b.runs - a.runs || a.balls - b.balls)[0];
+    const topB = [...snapshot.scorecard.innings2.batting].sort((a, b) => b.runs - a.runs || a.balls - b.balls)[0];
+    const partA = topA ? `${snapshot.match.teamA}: ${topA.name} (${topA.runs} off ${topA.balls})` : `${snapshot.match.teamA}: not batted yet`;
+    const partB = topB ? `${snapshot.match.teamB}: ${topB.name} (${topB.runs} off ${topB.balls})` : `${snapshot.match.teamB}: not batted yet`;
+    return `Top batters so far — ${partA}; ${partB}.`;
+  }
   if (/top\s*scorer|most\s*runs|highest\s*score/i.test(q) && snapshot.topScorer) {
     const b = snapshot.topScorer;
     return `Top scorer is ${b.name} with ${b.runs} runs off ${b.balls} balls (${b.fours}x4, ${b.sixes}x6).`;

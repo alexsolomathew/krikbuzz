@@ -1,3 +1,4 @@
+import { Redis } from 'ioredis';
 import type { Pool } from 'pg';
 import { createBallHooks, isMainEntrypoint, loadOptionalRootEnv } from './bootstrap.js';
 import { loadConfig } from './config.js';
@@ -30,10 +31,19 @@ async function main() {
 
   const bus = new RedisEventBus(cfg.redisUrl);
   await bus.ready();
+  const redisClient = new Redis(cfg.redisUrl);
+  redisClient.on('error', (err) => console.error('[simulator:redis]', err));
   const ai = createAIClient(cfg);
+  const hooks = createBallHooks(pool, bus, ai, cfg.aiCommentaryMode, async (matchId) => {
+    try {
+      return (await redisClient.exists(`match:${matchId}:active_viewer`)) === 1;
+    } catch {
+      return false;
+    }
+  });
   configureWebPush({ publicKey: cfg.vapidPublicKey, privateKey: cfg.vapidPrivateKey, subject: cfg.vapidSubject });
 
-  console.log(`[simulator] Starting demo match loop every ${cfg.simIntervalMs}ms`);
+  console.log(`[simulator] Starting demo match loop every ${cfg.simIntervalMs}ms (viewer-aware AI enabled)`);
 
   let running = true;
   let activeTick: Promise<void> | null = null;
@@ -44,7 +54,7 @@ async function main() {
     if (!running || activeTick) return;
     activeTick = (async () => {
       try {
-        await tickSimulator(pool, bus, ai, 'demo', undefined, cfg.aiCommentaryMode);
+        await tickSimulator(pool, bus, ai, 'demo', hooks, cfg.aiCommentaryMode);
       } catch (err) {
         console.error('[simulator] tick error:', err);
       } finally {
@@ -64,6 +74,7 @@ async function main() {
         await activeTick;
       }
       await bus.close();
+      await redisClient.quit().catch(() => {});
       await pool.end();
       process.exit(0);
     } catch (err) {

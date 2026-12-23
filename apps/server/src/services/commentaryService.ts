@@ -53,11 +53,14 @@ export async function enqueueBallCommentary(
   matchId: string,
   ball: BallRow,
   ai?: AIClient,
-  mode: CommentaryMode = 'all'
+  mode: CommentaryMode = 'all',
+  shouldCallAI?: () => Promise<boolean>
 ): Promise<void> {
   let commentary = '';
   let commentarySource: 'ai' | 'template' = 'template';
-  if (ai && (mode === 'all' || isHighSignalBall(ball))) {
+  const allowAI =
+    Boolean(ai) && (mode === 'all' || isHighSignalBall(ball)) && (!shouldCallAI || (await shouldCallAI().catch(() => false)));
+  if (ai && allowAI) {
     const promptData = {
       over: `${ball.over_num - 1}.${ball.ball_in_over}`,
       bowler: ball.bowler,
@@ -110,7 +113,8 @@ export async function enqueueInningsSummary(
   matchId: string,
   cycle: number,
   innings: number,
-  ai?: AIClient
+  ai?: AIClient,
+  shouldCallAI?: () => Promise<boolean>
 ): Promise<void> {
   const matchRes = await pool.query<{ overs_limit: number }>(`SELECT overs_limit FROM matches WHERE id = $1`, [matchId]);
   const oversLimit = matchRes.rows[0]?.overs_limit ?? 5;
@@ -126,7 +130,8 @@ export async function enqueueInningsSummary(
   const topBowler = [...inn.bowling].sort((a, b) => b.wickets - a.wickets || a.runs - b.runs)[0];
 
   let highlights: string[] = [];
-  if (ai) {
+  const allowAI = Boolean(ai) && (!shouldCallAI || (await shouldCallAI().catch(() => false)));
+  if (ai && allowAI) {
     const summaryData = {
       innings,
       runs: inn.runs,
