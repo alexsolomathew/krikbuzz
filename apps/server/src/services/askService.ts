@@ -1,5 +1,5 @@
 import type { Pool } from 'pg';
-import { computeScorecard, type BallRow, type MatchScorecard } from '../domain/cricketEngine.js';
+import { computeScorecard, type BallRow } from '../domain/cricketEngine.js';
 import type { AIClient } from './aiClient.js';
 
 const OUT_OF_SCOPE_PATTERN =
@@ -77,47 +77,6 @@ export async function buildMatchSnapshot(pool: Pool, matchId: string) {
 
   const highlights = extractHighlights(ballsRes.rows);
 
-  let previousCycle:
-    | {
-        cycle: number;
-        scorecard: MatchScorecard;
-        topScorer: typeof topScorer;
-        topBowler: typeof topBowler;
-        lastSix: typeof highlights.lastSix;
-        lastFour: typeof highlights.lastFour;
-        lastWicket: typeof highlights.lastWicket;
-        totalBallsRecorded: number;
-      }
-    | undefined;
-
-  if (ballsRes.rows.length === 0 && m.current_cycle > 1) {
-    const prevBallsRes = await pool.query<BallRow>(
-      `SELECT cycle, seq, innings, over_num, ball_in_over, is_legal, runs_bat, extras, extra_type, total_runs,
-              is_wicket, wicket_kind, dismissed_player, striker, non_striker, bowler, commentary
-       FROM balls WHERE match_id = $1 AND cycle = $2 ORDER BY seq ASC`,
-      [matchId, m.current_cycle - 1]
-    );
-    if (prevBallsRes.rows.length > 0) {
-      const prevCurrentInnings = prevBallsRes.rows.some((b) => b.innings === 2) ? 2 : 1;
-      const prevInn1Runs = prevBallsRes.rows
-        .filter((b) => b.innings === 1)
-        .reduce((s, b) => s + b.total_runs, 0);
-      const prevTarget = prevCurrentInnings === 2 ? prevInn1Runs + 1 : null;
-      const prevScorecard = computeScorecard(prevBallsRes.rows, m.overs_limit, prevCurrentInnings, prevTarget);
-      const prevBatters = [...prevScorecard.innings1.batting, ...prevScorecard.innings2.batting];
-      const prevBowlers = [...prevScorecard.innings1.bowling, ...prevScorecard.innings2.bowling];
-      const prevHighlights = extractHighlights(prevBallsRes.rows);
-      previousCycle = {
-        cycle: m.current_cycle - 1,
-        scorecard: prevScorecard,
-        topScorer: [...prevBatters].sort((a, b) => b.runs - a.runs || a.balls - b.balls)[0] ?? null,
-        topBowler: [...prevBowlers].sort((a, b) => b.wickets - a.wickets || a.runs - b.runs)[0] ?? null,
-        ...prevHighlights,
-        totalBallsRecorded: prevBallsRes.rows.length,
-      };
-    }
-  }
-
   return {
     match: { id: m.id, title: m.title, teamA: m.team_a, teamB: m.team_b, oversLimit: m.overs_limit },
     scorecard,
@@ -125,7 +84,6 @@ export async function buildMatchSnapshot(pool: Pool, matchId: string) {
     topBowler,
     ...highlights,
     totalBallsRecorded: ballsRes.rows.length,
-    ...(previousCycle ? { previousCycle } : {}),
   };
 }
 
@@ -194,20 +152,7 @@ function deterministicAnswer(question: string, snapshot: MatchSnapshot): string 
     return 'I cannot answer that from the recorded match data—only live ball-by-ball match statistics are available.';
   }
   if (snapshot.totalBallsRecorded === 0) {
-    if (snapshot.previousCycle && snapshot.previousCycle.totalBallsRecorded > 0) {
-      const prevSnapshot: MatchSnapshot = {
-        match: snapshot.match,
-        scorecard: snapshot.previousCycle.scorecard,
-        topScorer: snapshot.previousCycle.topScorer,
-        topBowler: snapshot.previousCycle.topBowler,
-        lastSix: snapshot.previousCycle.lastSix,
-        lastFour: snapshot.previousCycle.lastFour,
-        lastWicket: snapshot.previousCycle.lastWicket,
-        totalBallsRecorded: snapshot.previousCycle.totalBallsRecorded,
-      };
-      return `New match cycle just started (0 balls bowled yet). From the previous cycle: ${deterministicAnswer(question, prevSnapshot)}`;
-    }
-    return 'New match just started (no balls bowled yet in this cycle).';
+    return 'No balls have been bowled yet in the current live match.';
   }
   if (
     /(?:best|top|leading)\s+(?:player|batter|batsman|performer)\s+(?:from|of|for|in)\s+(?:each|both)\s+teams?|both\s+teams?\s+(?:best|top)/i.test(
@@ -338,8 +283,7 @@ export async function answerMatchQuestion(
     return { answer: 'Match not found.', grounded: false };
   }
 
-  const hasStats =
-    snapshot.totalBallsRecorded > 0 || Boolean(snapshot.previousCycle && snapshot.previousCycle.totalBallsRecorded > 0);
+  const hasStats = snapshot.totalBallsRecorded > 0;
 
   if (ai && hasStats) {
     const systemPrompt = [
@@ -347,9 +291,8 @@ export async function answerMatchQuestion(
       'STRICT RULES:',
       '1. Never invent, extrapolate, or guess any number, player, or event not explicitly present in the JSON.',
       '2. First decide whether the question is strictly about this recorded match. If it is unrelated, asks for generic trivia/advice, weather, umpires, historical career stats, or future predictions, reply with EXACTLY: "I cannot answer that from the recorded match data." — never give generic answers.',
-      '3. If totalBallsRecorded is 0 and previousCycle is present, answer from previousCycle and explicitly note that a new cycle just started.',
-      '4. Tolerate heavy spelling mistakes, missing spaces, and typos in the user question and interpret their intent.',
-      '5. Keep the answer concise (1-3 sentences).',
+      '3. Tolerate heavy spelling mistakes, missing spaces, and typos in the user question and interpret their intent.',
+      '4. Keep the answer concise (1-3 sentences).',
     ].join('\n');
 
     try {
@@ -360,13 +303,7 @@ export async function answerMatchQuestion(
       );
       const trimmedReply = llmReply?.replace(/\s+/g, ' ').trim();
       if (trimmedReply && /[.!?]$/.test(trimmedReply) && isGroundedAnswer(trimmedReply, snapshot)) {
-        const answer =
-          snapshot.totalBallsRecorded === 0 &&
-          snapshot.previousCycle &&
-          !/new\s+(?:match\s+)?cycle|previous\s+cycle/i.test(trimmedReply)
-            ? `New match cycle just started (0 balls bowled yet). From the previous cycle: ${trimmedReply}`
-            : trimmedReply;
-        return { answer, grounded: true };
+        return { answer: trimmedReply, grounded: true };
       }
     } catch {
       // Fall back to deterministic stats engine if the LLM client errors

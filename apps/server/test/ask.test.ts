@@ -310,7 +310,7 @@ describe('Ask the match grounding & refusal', () => {
     }
   });
 
-  it('falls back to previous cycle stats when current cycle just rolled over to 0 balls', async () => {
+  it('reads only the current live cycle and never falls back to previous cycle stats at 0 balls', async () => {
     const rolloverMatchId = 'test-ask-cycle-rollover';
     await pool.query(`DELETE FROM matches WHERE id = $1`, [rolloverMatchId]);
     await pool.query(
@@ -332,9 +332,8 @@ describe('Ask the match grounding & refusal', () => {
         .send({ question: 'Who is the top scorer?' });
       expect(topRes.status).toBe(200);
       expect(topRes.body.grounded).toBe(true);
-      expect(topRes.body.answer).toContain('New match cycle just started');
-      expect(topRes.body.answer).toContain('R. Sharma');
-      expect(topRes.body.answer).toContain('10');
+      expect(topRes.body.answer).toContain('No balls have been bowled yet in the current live match');
+      expect(topRes.body.answer).not.toContain('R. Sharma');
 
       const rainRes = await request(app)
         .post(`/api/matches/${rolloverMatchId}/ask`)
