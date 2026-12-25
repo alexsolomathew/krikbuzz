@@ -10,10 +10,14 @@ const SUGGESTED_QUESTIONS = [
   'Who got out?',
 ];
 
+interface SpeechRecognitionResultLike extends ArrayLike<{ transcript: string }> {
+  isFinal?: boolean;
+}
+
 interface SpeechRecognitionLike {
   lang: string;
   interimResults: boolean;
-  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onresult: ((e: { results: ArrayLike<SpeechRecognitionResultLike> }) => void) | null;
   onerror: (() => void) | null;
   onend: (() => void) | null;
   start(): void;
@@ -90,14 +94,30 @@ export function AskTab({ matchId }: { matchId: string }) {
     }
     const rec = new SpeechRec();
     rec.lang = 'en-IN';
-    rec.interimResults = false;
+    rec.interimResults = true;
     recRef.current = rec;
     setError('');
     setListening(true);
     rec.onresult = (e) => {
-      const transcript = e.results[0]?.[0]?.transcript ?? '';
-      setQuestion(transcript);
-      void ask(transcript);
+      let finalText = '';
+      let interimText = '';
+      for (let i = 0; i < e.results.length; i++) {
+        const result = e.results[i];
+        const piece = result?.[0]?.transcript ?? '';
+        if (result?.isFinal) {
+          finalText += piece;
+        } else {
+          interimText += piece;
+        }
+      }
+      const combined = (finalText + interimText).trimStart();
+      setQuestion(combined);
+      if (finalText.trim()) {
+        recRef.current = null;
+        setListening(false);
+        rec.stop();
+        void ask(finalText.trim());
+      }
     };
     rec.onerror = () => {
       recRef.current = null;
@@ -164,7 +184,7 @@ export function AskTab({ matchId }: { matchId: string }) {
           type="text"
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
-          placeholder="Ask anything about this match..."
+          placeholder={listening ? 'Listening... speak now' : 'Ask anything about this match...'}
           aria-label="Ask a question about this match"
           className="flex-1 rounded-xl border border-slate-700/80 bg-[#060c16] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
         />
@@ -174,7 +194,7 @@ export function AskTab({ matchId }: { matchId: string }) {
           aria-label={listening ? 'Listening' : 'Voice question'}
           className={`rounded-xl border px-3 py-2.5 transition ${
             listening
-              ? 'border-rose-500 bg-rose-500/20 text-rose-300'
+              ? 'animate-pulse border-rose-500 bg-rose-500/20 text-rose-300 ring-2 ring-rose-500/30'
               : 'border-slate-700/80 bg-[#060c16] text-slate-300 hover:border-emerald-500/40 hover:text-white'
           }`}
         >
