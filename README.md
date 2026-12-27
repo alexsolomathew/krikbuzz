@@ -142,14 +142,14 @@ All runtime variables are defined in [`.env.example`](.env.example), [`apps/serv
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model ID used by `createAIClient`. |
 | `LLM_FALLBACK_URL` | `""` (empty) | Optional OpenAI-compatible chat completions URL (e.g., Groq) used if Gemini fails or is unset. |
 | `LLM_FALLBACK_KEY` | `""` (empty) | Bearer key for `LLM_FALLBACK_URL`. |
-| `LLM_FALLBACK_MODEL` | `llama-3.1-8b-instant` | Model ID sent to `LLM_FALLBACK_URL`. |
+| `LLM_FALLBACK_MODEL` | `llama-3.1-8b-instant` (`@cf/meta/llama-3.1-8b-instruct-fast` in `.env.example`) | Model ID sent to `LLM_FALLBACK_URL` (OpenAI-compatible). |
 | `AI_COMMENTARY_MODE` | `all` | `'all'` invokes AI commentary on every ball (default); `'high-signal'` limits LLM commentary calls to wickets, 4s, 6s, and over-end to throttle free-tier RPM. |
-| `SIM_INTERVAL_MS` | `2500` | Simulator cadence in milliseconds (`100–3000`; live VM runs `2500`). |
+| `SIM_INTERVAL_MS` | `2500` | Simulator cadence in milliseconds (`500–3000`; live VM runs `2500`). |
 | `VAPID_PUBLIC_KEY` | `""` (empty) | Optional VAPID public key (`npx web-push generate-vapid-keys`) for Web Push wicket alerts (`B2`). |
 | `VAPID_PRIVATE_KEY` | `""` (empty) | Optional VAPID private key paired with `VAPID_PUBLIC_KEY`. |
 | `VAPID_SUBJECT` | `mailto:admin@krikbuzz.local` | Contact URI for Web Push VAPID claims. |
 | `PUSH_ALLOWED_HOSTS` | `""` (empty) | Optional comma-separated exact or `*.suffix` hosts appended to the default Web Push SSRF allowlist (`fcm.googleapis.com`, `updates.push.services.mozilla.com`, `wpush.opera.com`, `*.push.services.mozilla.com`, `*.notify.windows.com`, `*.push.apple.com`, `*.push.samsungosp.com`). |
-| `COOKIE_SECURE` | `false` in Compose (set `true` for HTTPS) | Controls the `Secure` flag on the `kb_token` `HttpOnly` auth cookie (`false` matches local HTTP `:80`; set `true` when serving HTTPS via `SITE_ADDRESS`). |
+| `COOKIE_SECURE` | `false` in Compose (`true` in prod if unset) | Controls the `Secure` flag on the `kb_token` `HttpOnly` auth cookie (`false` matches local HTTP `:80`; set `true` when serving HTTPS via `SITE_ADDRESS`). |
 | `CORS_ORIGINS` | `""` (empty) | Optional comma-separated allowed CORS origins (`origin: false` in production when empty). |
 | `INSTANCE_ID` | `api-1` / `api-2` (or `HOSTNAME`) | Log prefix identifying the API replica. |
 | `SITE_ADDRESS` | `:80` | Caddy site address (`:80` for local HTTP, or your domain name for automatic HTTPS). |
@@ -165,7 +165,7 @@ Startup migrations ([`apps/server/src/db/migrate.ts`](apps/server/src/db/migrate
 
 | Role | Email | Password |
 |---|---|---|
-| **Admin** | `admin@krikbuzz.local` | `SEED_ADMIN_PASSWORD` (default `AdminPass123!` in dev if unset; live production password is intentionally kept out of this public repo and provided privately to evaluators) |
+| **Admin** | `admin@krikbuzz.local` | `SEED_ADMIN_PASSWORD` (default `AdminPass123!` in dev if unset; live production password is intentionally not published in this public repo — run locally with your own `.env` to test admin `/simulate`) |
 | **Fan** | `fan@krikbuzz.local` | `SEED_FAN_PASSWORD` (default `FanPass123!` in dev if unset; or use one-click **Demo Fan Login** in UI) |
 
 ### Step-by-Step Walkthrough
@@ -238,7 +238,7 @@ Startup migrations ([`apps/server/src/db/migrate.ts`](apps/server/src/db/migrate
 
 - **Outbound Server Frames:**
   - `{ "type": "ball", "seq": <int>, ...ballFields, "scorecard"?: MatchScorecard }` (`scorecard` attached on live events)
-  - `{ "type": "ball_commentary", "matchId": "<id>", "seq": <int>, "commentary": "..." }`
+  - `{ "type": "ball_commentary", "matchId": "<id>", "seq": <int>, "commentary": "...", "commentarySource": "ai" | "template" }`
   - `{ "type": "chat_message", "matchId": "<id>", "message": { id, userId, userName, text, createdAt } }`
   - `{ "type": "leaderboard_update", "matchId": "<id>", "leaderboard": [...] }`
   - `{ "type": "innings_summary", "matchId": "<id>", "innings": 1|2, "highlights": [string, string, string] }`
@@ -343,4 +343,4 @@ All **14 test files (69 tests)** run against real domain logic, PostgreSQL trans
 
 ### Engineering Verification Log
 - Built via Test-Driven Development (TDD) with red/green verification across **14 Vitest suites (69 tests)** covering scoring math, prediction locking/scoring, moderation, grounding, Redis Pub/Sub, zero-gap WS replay, AI failover, and HTTP/WS integration contracts.
-- Verified with `npm test`, TypeScript + Vite production builds (`npm run build`), clean-room multi-container Docker Compose verification (`api-1`, `api-2`, `simulator`, `caddy`, `postgres`, `redis`), Grafana k6 `50/1,000/5,000`-VU Oracle VM benchmarks, and [`tests/ws-50-external.mjs`](tests/ws-50-external.mjs) (50-client external TLS WebSocket SLA probe: `avg 12ms` / `max 14ms` fan-out spread, `0` gaps — runnable without `k6` via `node tests/ws-50-external.mjs`).
+- Verified with `npm test`, TypeScript + Vite production builds (`npm run build`), clean-room multi-container Docker Compose verification (`api-1`, `api-2`, `simulator`, `caddy`, `postgres`, `redis`), Grafana k6 `50/1,000/5,000`-VU Oracle VM benchmarks, and [`tests/ws-50-external.mjs`](tests/ws-50-external.mjs) (50-client external TLS WebSocket SLA probe: `avg 24ms` / `max 30ms` fan-out spread, `0` gaps — runnable without `k6` via `node tests/ws-50-external.mjs`).

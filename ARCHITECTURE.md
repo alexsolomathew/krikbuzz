@@ -31,7 +31,7 @@ flowchart TD
 
 ## 2. PostgreSQL Data Model & `demo` Cycle Rollover Invariant
 
-Schema defined in [`apps/server/src/db/migrations/001_init.sql`](apps/server/src/db/migrations/001_init.sql):
+Schema defined in [`apps/server/src/db/migrations/001_init.sql`](apps/server/src/db/migrations/001_init.sql) and [`apps/server/src/db/migrations/002_commentary_source.sql`](apps/server/src/db/migrations/002_commentary_source.sql):
 
 ### 2.1 Tables & Constraints
 
@@ -46,7 +46,7 @@ Schema defined in [`apps/server/src/db/migrations/001_init.sql`](apps/server/src
 2. **`matches`**
    - `id TEXT PRIMARY KEY` (includes seeded `'demo'`)
    - `title TEXT NOT NULL`, `team_a TEXT NOT NULL`, `team_b TEXT NOT NULL`
-   - `overs_limit INT NOT NULL` (`5` for `'demo'`)
+   - `overs_limit INT NOT NULL` (`20` for `'demo'` T20)
    - `status TEXT NOT NULL CHECK (status IN ('live', 'completed')) DEFAULT 'live'`
    - `current_cycle INT NOT NULL DEFAULT 1`
    - `current_innings INT NOT NULL DEFAULT 1`
@@ -65,7 +65,7 @@ Schema defined in [`apps/server/src/db/migrations/001_init.sql`](apps/server/src
    - `total_runs INT NOT NULL`
    - `is_wicket BOOLEAN NOT NULL DEFAULT false`, `wicket_kind TEXT NULL`, `dismissed_player TEXT NULL`
    - `striker TEXT NOT NULL`, `non_striker TEXT NOT NULL`, `bowler TEXT NOT NULL`
-   - `commentary TEXT NULL`, `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`
+   - `commentary TEXT NULL`, `commentary_source TEXT NULL CHECK (commentary_source IN ('ai', 'template'))` (added in `002_commentary_source.sql`), `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`
    - **Constraints & Indexes:** `UNIQUE (match_id, seq)` and `idx_balls_match_cycle_seq ON balls (match_id, cycle, innings, over_num, seq)`.
 
 4. **`predictions`**
@@ -93,7 +93,7 @@ Schema defined in [`apps/server/src/db/migrations/001_init.sql`](apps/server/src
 
 ### 2.2 Monotonic `next_seq` & `demo` Cycle Rollover Invariant
 Implemented in [`apps/server/src/services/ballService.ts`](apps/server/src/services/ballService.ts):
-- Every delivery executes inside `BEGIN ... SELECT ... FROM matches WHERE id = $1 FOR UPDATE`.
+- Every delivery acquires a session-level `pg_advisory_lock(hashtext('emit:' + matchId))` and runs inside `BEGIN ... SELECT ... FROM matches WHERE id = $1 FOR UPDATE`, keeping commit order and `bus.publish` order identical across replicas (with a `1500ms` publish timeout so a stalled Redis connection cannot pin the lock or PG client).
 - `seq = m.next_seq + 1` is assigned atomically under the row lock, guaranteeing strictly monotonic, gap-free `seq` even if an admin triggers `/simulate` concurrently with `simulator`.
 - When `plan.completesMatch` is true (Innings 2 finishes):
   - `current_cycle` increments (`current_cycle + 1`), `current_innings` resets to `1`, and `target_runs` resets to `NULL`.
@@ -161,13 +161,13 @@ sequenceDiagram
 
 ### 4.1 Non-Blocking Commentary, Viewer-Aware Gating & High-Signal Mode
 - `emitBall` commits the ball to PostgreSQL and calls `bus.publish(matchId, { type: 'ball', ..., scorecard })` **before** invoking `onBallCreated` (`enqueueBallCommentary`). Clients receive deliveries in `<50ms` with `commentary: null`—an LLM outage or 4s timeout never delays live score updates.
-- `enqueueBallCommentary` persists `commentary_source` (`'ai'` | `'template'`) on every ball and supports `AI_COMMENTARY_MODE=high-signal` (calling the LLM on wickets, 4s, 6s, and end-of-over) as well as a Redis viewer-aware gate (`match:<id>:active_viewer`, TTL `90s` refreshed on WS connect and `pong` heartbeats) so zero LLM quota is wasted while no viewers are connected.
-- `createAIClient` tries Gemini (`gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` on `429` with a `60s` per-model cooldown skip) before trying `LLM_FALLBACK_URL` (OpenAI-compatible, e.g., `free.ai` `qwen7b` or Groq `qwen/qwen3.8-27b`) and deterministic templates.
+- `enqueueBallCommentary` persists `commentary_source` (`'ai'` | `'template'`) on every ball, rejects AI outputs shorter than 12 chars or missing terminal punctuation (`.!?`), and supports `AI_COMMENTARY_MODE=high-signal` (calling the LLM on wickets, 4s, 6s, and end-of-over) as well as a Redis viewer-aware gate (`match:<id>:active_viewer`: TTL `90s` refreshed on WS connect/`pong` heartbeats, and `180s` for `demo` on HTTP `GET /api/matches*` reads) so zero LLM quota is wasted while no viewers are active.
+- `createAIClient` tries Gemini (`gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` on `429` with a `60s` per-model cooldown skip) before trying `LLM_FALLBACK_URL` (any OpenAI-compatible endpoint such as Cloudflare Workers AI or Groq) and deterministic templates.
 
 ### 4.2 Strictly Grounded "Ask the Match" & Innings Summaries
 - **`buildMatchSnapshot`:** Queries PostgreSQL for the **current live cycle's** balls only (no `previousCycle` fallback) and computes the authoritative `MatchScorecard`, `topScorer`, `topBowler`, `lastSix`, `lastFour`, `lastWicket`, and `totalBallsRecorded`.
 - **LLM-First Classification with Compact Payload:** Sends a compact T20 snapshot (`buildCompactAskPayload`) to the LLM first so heavy typos and phrasing are handled natively, with a strict refusal prompt for unrelated/generic questions.
-- **Post-Generation Numeric Grounding Guard (`isGroundedAnswer`):** Extracts every numeric token (`\b\d+(?:\.\d+)?\b`) from the LLM response and verifies each exists in `JSON.stringify(snapshot)` (or basic cricket constants `{1, 2, 4, 6}`). Any hallucinated number triggers a silent fallback to `deterministicAnswer(question, snapshot)`.
+- **Post-Generation Numeric Grounding Guard (`isGroundedAnswer`):** Requires terminal punctuation (`.!?`), extracts every numeric token (`\b\d+(?:\.\d+)?\b`) from the LLM response, and verifies each exists in `JSON.stringify(snapshot)` (or basic cricket constants `{1, 2, 4, 6}`). Any hallucinated number triggers a silent fallback to `deterministicAnswer(question, snapshot)`. *(Known limitation: numeric-only matching does not yet bind numbers to specific entities, so a swapped player/stat pair could theoretically pass.)*
 - **Deterministic Outage Fallback:** Handles `OUT_OF_SCOPE_PATTERN` (`weather`, `who would/will win`, `centuries`, `career`, etc.), typo normalization + Levenshtein surname matching, `best player from each team`, and `last six/four/wicket` strictly from the live DB snapshot.
 - **Innings Summary (`G2`):** Summarizes `innings`, `runs`, `wickets`, `overs`, `runRate`, `topBatter`, and `topBowler` in JSON mode (`3` bullets), with a 3-bullet deterministic fallback if parsing fails or fewer than 3 bullets return.
 
