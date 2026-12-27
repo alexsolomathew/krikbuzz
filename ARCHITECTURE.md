@@ -17,7 +17,7 @@ flowchart TD
     Api1 <-->|"PSUBSCRIBE match:*:events<br/>+ ZSET Rate Limit"| Redis[("Redis 7<br/>Pub/Sub + Sliding Window")]
     Api2 <-->|"PSUBSCRIBE match:*:events<br/>+ ZSET Rate Limit"| Redis
     Sim -->|"PUBLISH match:*:events"| Redis
-    Api1 -.->|"Optional HTTPS"| AI["Gemini 2.5 Flash /<br/>OpenAI-Compatible Fallback"]
+    Api1 -.->|"Optional HTTPS"| AI["Gemini 3.5 Flash Lite /<br/>OpenAI-Compatible Fallback"]
     Api2 -.->|"Optional HTTPS"| AI
     Sim -.->|"Optional HTTPS + VAPID"| AI
 ```
