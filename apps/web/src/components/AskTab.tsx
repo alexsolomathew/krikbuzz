@@ -192,13 +192,19 @@ export function AskTab({ matchId }: { matchId: string }) {
           type="button"
           onClick={toggleVoice}
           aria-label={listening ? 'Listening' : 'Voice question'}
-          className={`rounded-xl border px-3 py-2.5 transition ${
+          className={`relative rounded-xl border px-3 py-2.5 transition ${
             listening
-              ? 'animate-pulse border-rose-500 bg-rose-500/20 text-rose-300 ring-2 ring-rose-500/30'
+              ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300 shadow-[0_0_16px_rgba(16,185,129,0.35)]'
               : 'border-slate-700/80 bg-[#060c16] text-slate-300 hover:border-emerald-500/40 hover:text-white'
           }`}
         >
-          {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+          {listening && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute -inset-1 animate-ping rounded-xl border border-emerald-400/50 opacity-50"
+            />
+          )}
+          {listening ? <MicOff className="relative h-4 w-4" /> : <Mic className="h-4 w-4" />}
         </button>
         <button
           type="submit"
@@ -208,6 +214,35 @@ export function AskTab({ matchId }: { matchId: string }) {
           {busy ? '...' : 'Ask'}
         </button>
       </form>
+
+      {listening && (
+        <div
+          className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2"
+          aria-live="polite"
+        >
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-5 items-center gap-1" aria-hidden="true">
+              {[0, 0.14, 0.28, 0.18, 0.06].map((delay, idx) => (
+                <span
+                  key={idx}
+                  className="voice-bar h-full w-1 rounded-full bg-gradient-to-t from-emerald-400 to-sky-300"
+                  style={{ animationDelay: `${delay}s` }}
+                />
+              ))}
+            </div>
+            <span className="text-xs font-medium text-emerald-200">
+              {question.trim() ? 'Listening… keep speaking' : 'Listening… ask your question'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={toggleVoice}
+            className="text-[11px] font-semibold text-emerald-300/90 transition hover:text-white"
+          >
+            Stop
+          </button>
+        </div>
+      )}
 
       {error && (
         <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-300" role="alert">
